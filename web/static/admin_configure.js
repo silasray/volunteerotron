@@ -35,6 +35,13 @@
 
   function syncIso(input) {
     const hidden = document.getElementById(input.dataset.isoTarget);
+    // Unedited, send exactly what was saved: the text has neither the seconds
+    // nor, in the hour repeated when clocks go back, which of the two it is.
+    if (input.dataset.initialIso && !timeChange(input)) {
+      hidden.value = input.dataset.initialIso;
+      input.setCustomValidity("");
+      return true;
+    }
     const text = input.value.trim();
     if (!text) {
       hidden.value = "";
@@ -136,7 +143,7 @@
     const [h, m] = (calTime.value || "00:00").split(":").map(Number);
     const date = new Date(picked.getFullYear(), picked.getMonth(), picked.getDate(), h, m);
     pickTarget.value = toLocalText(date);
-    syncIso(pickTarget);
+    pickTarget.dispatchEvent(new Event("input", { bubbles: true })); // as if it had been typed
     whenDialog.close();
     pickTarget.focus();
   });
@@ -145,6 +152,7 @@
   function bindTimeInputs(root) {
     root.querySelectorAll(".when-text").forEach((input) => {
       if (input.dataset.initialIso) input.value = toLocalText(new Date(input.dataset.initialIso));
+      input.dataset.shown = input.value; // not worked out again: the time zone may change meanwhile
       input.addEventListener("input", () => syncIso(input));
     });
     root.querySelectorAll(".pick-when").forEach((button) => {
@@ -292,6 +300,22 @@
     });
   }
 
+  // ---------------------------------------------------------------- locking
+  // While a type's values are being saved or reloaded, so nothing can be typed
+  // that the new copy would replace. Returns the function that unlocks it.
+  function lockEtype(etype) {
+    const focused = document.activeElement;
+    const controls = Array.from(
+      etype.querySelectorAll(".etype-body input:not([type=hidden]), .etype-body button, .reload-type"),
+    ).filter((control) => !control.disabled);
+    controls.forEach((control) => (control.disabled = true));
+    return () => {
+      controls.forEach((control) => (control.disabled = false));
+      // Disabling drops focus. Give it back, unless it has been moved since.
+      if (document.activeElement === document.body) focused.focus();
+    };
+  }
+
   // ---------------------------------------------------------------- update values
   // Saved in the background so a failure never reloads the page: problems are
   // listed in a dialog and highlighted, and everything typed stays in place.
@@ -347,22 +371,22 @@
         return;
       }
 
-      const buttons = document.querySelectorAll(`button[form="${form.id}"]`);
-      buttons.forEach((b) => (b.disabled = true));
+      const data = new FormData(form); // before locking: disabled fields aren't sent
+      const unlock = lockEtype(etype);
       let result = null;
       try {
         const resp = await fetch(new URL(form.getAttribute("action"), window.location.href), {
           method: "POST",
-          body: new FormData(form),
+          body: data,
           headers: { Accept: "application/json" },
         });
         result = await resp.json();
       } catch (err) {
         result = null;
-      } finally {
-        buttons.forEach((b) => (b.disabled = false));
       }
       if (result && result.ok) {
+        // Still locked: anything typed now would be gone with this page.
+        carryEdits();
         // Reload for fresh data and the "Saved" message. If only the #anchor
         // differs, assign() would just scroll, so force a real reload.
         const target = new URL(result.reload, window.location.href);
@@ -375,6 +399,7 @@
         }
         return;
       }
+      unlock();
       if (!result) {
         showProblems(typeId, "The values couldn't be saved: the server didn't respond as expected. "
           + "If you've been signed out, sign in again in another tab, then retry here.", []);
@@ -383,6 +408,255 @@
       showProblems(typeId, result.error, result.problems || []);
     });
   }
+
+  // ---------------------------------------------------------------- unsaved changes
+  // Anything that waits for an Update button is marked while it differs from
+  // what the page was loaded with, as on the signup page. Actions that submit
+  // immediately, and the forms for new items, have nothing to mark.
+  const changeTrackers = new WeakMap(); // each type's block: {markAll, watched}
+  let noteCount = 0;
+
+  // What was saved, as of loading the page.
+  // The server trims text, and a text box can't hold line breaks.
+  const savedText = (input) => input.defaultValue.replace(/[\r\n]/g, "").trim();
+  const savedTime = (input) => input.dataset.initialIso;
+  const savedChoice = (select) =>
+    (Array.from(select.options).find((o) => o.defaultSelected) || select.options[0]).value;
+
+  function textChange(input) {
+    const from = savedText(input);
+    const to = input.value.trim();
+    return from === to ? null : { from, to };
+  }
+
+  // Times are compared as displayed, so typing one differently isn't a change.
+  function timeChange(input) {
+    const { shown: from, initialIso: iso } = input.dataset;
+    const to = input.value.trim();
+    const typed = parseLocalText(to);
+    const same = to === from || (typed !== null
+      && ((!typed.getSeconds() && toLocalText(typed) === from) || typed.getTime() === new Date(iso).getTime()));
+    return same ? null : { from, to };
+  }
+
+  function choiceChange(select) {
+    const from = savedChoice(select);
+    return select.value === from ? null : { from, to: select.value };
+  }
+
+  function changeLine(kind, text) {
+    const line = document.createElement("span");
+    line.className = kind;
+    line.textContent = text;
+    return line;
+  }
+
+  function bindChangeMarks(etype) {
+    const body = etype.querySelector(".etype-body");
+    const summary = document.createElement("span");
+    summary.className = "badge unsaved unsaved-summary";
+    summary.textContent = "Unsaved changes";
+    summary.hidden = true;
+    etype.querySelector("h3").after(summary); // shown while collapsed (see style.css)
+
+    const typeId = etype.dataset.typeId;
+    const watched = [];
+    // ids: the type, row and field it belongs to, as far as they apply.
+    function watch(control, { ids, part = "", changeOf, savedOf, placeNote }) {
+      const note = document.createElement("p");
+      note.className = "change-note";
+      note.id = `change-note-${++noteCount}`;
+      note.hidden = true;
+      placeNote(note);
+      control.setAttribute("aria-describedby", note.id);
+
+      const mark = () => {
+        const change = changeOf(control);
+        const lines = [];
+        if (change && change.from) lines.push(changeLine("unsaved-remove", change.from));
+        if (change && change.to) lines.push(changeLine("unsaved-add", change.to));
+        note.replaceChildren(...lines);
+        note.hidden = !lines.length;
+        control.classList.toggle("unsaved", Boolean(change));
+      };
+      const onEdit = () => {
+        mark();
+        summary.hidden = !body.querySelector(".unsaved");
+      };
+      control.addEventListener("input", onEdit);
+      control.addEventListener("change", onEdit);
+      watched.push({ key: [...ids, part].join("|"), ids, part, control, changeOf, savedOf, mark });
+    }
+
+    const header = etype.querySelector(".etype-header");
+    watch(header.querySelector('select[name="volunteer_interaction"]'), {
+      ids: [typeId],
+      changeOf: choiceChange,
+      savedOf: savedChoice,
+      placeNote: (note) => header.append(note),
+    });
+    body.querySelectorAll('input[name^="t|"]').forEach((input) => {
+      const [, rowId, fieldId] = input.name.split("|");
+      watch(input, {
+        ids: [typeId, rowId, fieldId],
+        changeOf: textChange,
+        savedOf: savedText,
+        placeNote: (note) => input.after(note),
+      });
+    });
+    body.querySelectorAll(".when-text").forEach((input) => {
+      const [, rowId, fieldId, part] = document.getElementById(input.dataset.isoTarget).name.split("|");
+      watch(input, {
+        ids: [typeId, rowId, fieldId],
+        part,
+        changeOf: timeChange,
+        savedOf: savedTime,
+        placeNote: (note) => input.closest(".cal-part").after(note),
+      });
+    });
+
+    const markAll = () => {
+      watched.forEach((item) => item.mark());
+      summary.hidden = !body.querySelector(".unsaved");
+    };
+    changeTrackers.set(etype, { markAll, watched });
+    markAll();
+  }
+
+  // Going back to the page, the browser may put edits back without any event.
+  window.addEventListener("pageshow", () => {
+    document.querySelectorAll(".etype").forEach((etype) => changeTrackers.get(etype).markAll());
+  });
+
+  // ---------------------------------------------------------------- carrying edits over
+  // Immediate actions show their result by loading the page again. What hasn't
+  // been submitted is put aside as the page goes and put back on the next one,
+  // unless it was changed on the server meanwhile: then the server's value is
+  // shown, and a message says what was typed.
+  // Reload Details and the user's own reload still discard edits.
+  const CARRY_KEY = `configure-carried:${config.event.id}:${document.getElementById("config-data").dataset.user}`;
+  const DRAFT_IDS = ["window-start", "window-end", "new-type-name", "new-type-interaction"];
+  let carrying = false;
+  const deleting = []; // ids being deleted here: edits to those can go quietly
+  const sent = new WeakMap(); // control: its value when its form was last submitted
+  const confirmed = new WeakMap(); // control: that value, once the server has taken it
+
+  const allWatched = () =>
+    Array.from(document.querySelectorAll(".etype")).flatMap((etype) => changeTrackers.get(etype).watched);
+
+  function editLabel({ ids: [typeId, rowId, fieldId], part }) {
+    const type = typeById(typeId);
+    if (!rowId) return `${type.name} › volunteer interaction`;
+    const row = type.enrichments.find((e) => e.id === rowId);
+    const field = type.fields.find((f) => f.id === fieldId);
+    return [type.name, row && enrichmentLabel(type, row), field && `${field.name} ${part}`.trim()]
+      .filter(Boolean).join(" › ");
+  }
+
+  function stashEdits() {
+    const edits = [];
+    allWatched().forEach((item) => {
+      const { key, ids, control, changeOf, savedOf } = item;
+      const to = control.value;
+      const wasSent = confirmed.has(control);
+      // Once sent, it's an edit if it has changed again, even to what it was before.
+      if (wasSent ? to === confirmed.get(control) : !changeOf(control)) return;
+      const from = wasSent ? confirmed.get(control) : savedOf(control);
+      edits.push({ key, ids, from, to, label: editLabel(item) });
+    });
+    const drafts = DRAFT_IDS
+      .map((id) => document.getElementById(id))
+      .filter((control) => control.value && control.value !== confirmed.get(control))
+      .map((control) => [control.id, control.value]);
+    try {
+      sessionStorage.setItem(CARRY_KEY, JSON.stringify({ edits, drafts, deleting }));
+    } catch (e) {
+      /* storage unavailable: the action still works, but edits aren't carried */
+    }
+  }
+
+  // Now, and again on the way out to catch what's typed in between.
+  function carryEdits() {
+    carrying = true;
+    stashEdits();
+  }
+
+  function restoreEdits() {
+    let carried = null;
+    try {
+      carried = JSON.parse(sessionStorage.getItem(CARRY_KEY));
+      sessionStorage.removeItem(CARRY_KEY); // only for the one load
+    } catch (e) {
+      return;
+    }
+    if (!carried) return;
+
+    const here = new Map(allWatched().map((item) => [item.key, item]));
+    const dropped = [];
+    carried.edits.forEach(({ key, ids, from, to, label }) => {
+      const entered = to.trim() ? `you entered “${to.trim()}”` : "you cleared it";
+      const item = here.get(key);
+      if (!item) {
+        const wanted = to.trim() && !ids.some((id) => carried.deleting.includes(id));
+        if (wanted) dropped.push(`${label}: ${entered}; it was deleted`);
+        return;
+      }
+      const { control, changeOf, savedOf } = item;
+      const shown = control.value;
+      control.value = to;
+      if (!changeOf(control)) {
+        control.value = shown; // it's what is saved now
+      } else if (savedOf(control) !== from) {
+        control.value = shown;
+        dropped.push(`${label}: ${entered}; it's now ${shown ? `“${shown}”` : "empty"}`);
+      } else {
+        control.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    carried.drafts.forEach(([id, value]) => {
+      const control = document.getElementById(id);
+      control.value = value;
+      control.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    if (dropped.length) {
+      showMessage("Some unsaved changes weren't kept", "These were changed or deleted by someone else, "
+        + "so the page shows what's saved now. What you entered is listed here in case you still need it.", dropped);
+    }
+  }
+
+  // On the window, so this runs after every handler that could cancel the submit.
+  window.addEventListener("submit", (event) => {
+    const form = event.target;
+    form.querySelectorAll("input:not([type=hidden]), select").forEach((control) => sent.set(control, control.value));
+    // Deletes are ordinary posts: the page is on its way out.
+    if (!event.defaultPrevented && form.matches(".needs-delete-dialog")) {
+      deleting.push(form.dataset.id);
+      carryEdits();
+    }
+  });
+
+  document.addEventListener("background-form-done", ({ detail: { form, url } }) => {
+    // Sent elsewhere (say, to sign in again), it may not have been saved.
+    if (new URL(url, window.location.href).pathname === window.location.pathname) {
+      form.querySelectorAll("input:not([type=hidden]), select").forEach((control) => {
+        if (sent.has(control)) confirmed.set(control, sent.get(control));
+      });
+    }
+    carryEdits();
+  });
+
+  // Choosing an organization loads this page again too (admin.js).
+  const orgPicker = document.querySelector(".org-picker select");
+  if (orgPicker) orgPicker.addEventListener("change", carryEdits);
+
+  window.addEventListener("pagehide", () => {
+    if (carrying) stashEdits();
+  });
+  // Back to a page frozen as it was leaving: it's out of date and may be locked.
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && carrying) window.location.reload();
+  });
 
   // ---------------------------------------------------------------- expand / collapse
   const OPEN_KEY = "configure-open-types:" + config.event.id;
@@ -419,7 +693,7 @@
   async function reloadType(etype) {
     const typeId = etype.dataset.typeId;
     const button = etype.querySelector(".reload-type");
-    button.disabled = true;
+    const unlock = lockEtype(etype);
     let doc = null;
     try {
       const url = new URL(window.location.href);
@@ -433,7 +707,7 @@
     const fresh = doc && doc.getElementById(`type-${typeId}`);
     const freshConfig = doc && doc.getElementById("config-data");
     if (!doc || !freshConfig) {
-      button.disabled = false;
+      unlock();
       showMessage("Couldn't reload", "The latest details couldn't be loaded. If you've been signed out, "
         + "sign in again in another tab, then try again. Your edits are still on the page.", [], { focus: button });
       return;
@@ -468,6 +742,7 @@
     bindDeleteForms(etype);
     bindAddField(etype);
     bindValuesForm(etype);
+    bindChangeMarks(etype); // after bindTimeInputs has filled the times in
   }
 
   // ---------------------------------------------------------------- page setup
@@ -509,4 +784,5 @@
     initEtype(etype, open);
   });
   saveOpen();
+  restoreEdits();
 })();

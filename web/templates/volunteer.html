@@ -1,12 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Volunteer – {{ form.event.pretty_name }} – {{ form.organization.pretty_name }}{% endblock %}
+{% block body_class %}volunteer{% endblock %}
 {% block content %}
   <p class="organization">{{ form.organization.pretty_name }}</p>
   <h1>Volunteer for {{ form.event.pretty_name }}</h1>
 
   <form id="volunteer-form" novalidate
         data-offer-url="{{ url_for('main.load_offer', organization=form.organization.name, event_name=form.event.name) }}">
-    <section>
+    <section class="card">
       <label for="email">Email</label>
       <div class="row">
         <input type="email" id="email" name="email" autocomplete="email" required>
@@ -16,7 +17,7 @@
       <input type="text" id="name" name="name" autocomplete="name" maxlength="255">
     </section>
 
-    <section>
+    <section class="card">
       <h2>Volunteer windows</h2>
       <div id="windows"></div>
     </section>
@@ -24,7 +25,7 @@
     <section id="enrichments"></section>
 
     <p id="status" role="status" aria-live="polite"></p>
-    <button type="submit" id="submit">Submit</button>
+    <button type="submit" id="submit" class="primary">Submit</button>
   </form>
 
   <dialog id="form-error-dialog" aria-labelledby="form-error-title">
@@ -32,7 +33,7 @@
     <p id="form-error-message"></p>
     <p class="hint">Your entries are still on the page; correct them and try again.</p>
     <div class="dialog-actions">
-      <button type="button" id="form-error-ok">OK</button>
+      <button type="button" id="form-error-ok" class="primary">OK</button>
     </div>
   </dialog>
 

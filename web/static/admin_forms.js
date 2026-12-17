@@ -3,6 +3,9 @@
 // On failure an error dialog explains what's wrong and everything typed stays
 // in place; toggles marked data-revert-on-error flip back, since the change
 // didn't happen. Without this script the forms work as ordinary posts.
+//
+// Just before such a reload, "background-form-done" is sent on the document
+// ({form, url}), so a page can keep what the reload would lose.
 (function () {
   "use strict";
 
@@ -70,6 +73,7 @@
     }
 
     if (body && body.ok) {
+      document.dispatchEvent(new CustomEvent("background-form-done", { detail: { form, url: body.reload } }));
       reloadTo(body.reload);
       return;
     }

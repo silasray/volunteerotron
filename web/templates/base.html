@@ -5,15 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Volunteer Scheduler{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {# White labeling: a generated :root rule setting --brand-* only (see style.css). After the stylesheet, so it wins. #}
+  {% block theme %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
+  {% block header %}{% endblock %}
   <main>
     {% block content %}{% endblock %}
   </main>
-  <footer class="site-footer">
-    project at <a href="https://github.com/silasray/volunteerotron">https://github.com/silasray/volunteerotron</a><br>
-    be kind, I wrote this in 1 night
-  </footer>
+  {% block footer %}
+  <footer class="site-footer">Volunteerotron &copy; {{ current_year }}</footer>
+  {% endblock %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

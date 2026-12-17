@@ -262,7 +262,7 @@
     </div>
   </dialog>
 
-  <script id="config-data" type="application/json">{{ config|tojson }}</script>
+  <script id="config-data" type="application/json" data-user="{{ me.user.id }}">{{ config|tojson }}</script>
 {% endblock %}
 {% block scripts %}
   {{ super() }}

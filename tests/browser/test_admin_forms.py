@@ -61,7 +61,8 @@ def test_background_failure_keeps_what_was_typed(root, make_user):
     assert root.find("#create-password").get_attribute("value") == "typed-password-123"
     root.click("#form-error-ok")
     assert not root.dialog_open("#form-error-dialog")
-    assert root.js("return document.activeElement.id") == "create-name"  # back to the first field
+    # Back to the first field, on the dialog's (asynchronous) close event.
+    root.wait(lambda: root.js("return document.activeElement.id") == "create-name", "focus on the first field")
 
 
 def test_toggle_reverts_when_the_change_fails(root, make_user, db_ctx):

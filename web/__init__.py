@@ -1,5 +1,5 @@
 import os
-from datetime import timedelta
+from datetime import date, timedelta
 
 from flask import Flask
 
@@ -22,6 +22,9 @@ def create_app():
         # login page rather than shown a 404 (see admin._end_expired_session).
         PERMANENT_SESSION_LIFETIME=timedelta(days=30),
     )
+
+    # For the footer. Computed per render: a warm process can outlive the year.
+    app.context_processor(lambda: {"current_year": date.today().year})
 
     from . import admin, routes
     app.register_blueprint(routes.bp)
