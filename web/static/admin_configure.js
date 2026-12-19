@@ -222,6 +222,12 @@
       label: "Move their choices to",
       cascade: "Delete row and their choices",
     }),
+    order: () => ({
+      title: "Remove drag-and-drop order?",
+      message: "This permanently discards your manual order. Volunteers' choices aren't affected.",
+      label: "",
+      cascade: "Remove it",
+    }),
     field: (n, label) => ({
       title: `Delete the ${label} column?`,
       message: `${n} row${n === 1 ? " has a value" : "s have values"} in this column. Deleting it removes those values; volunteers' choices aren't affected.`,
@@ -243,7 +249,9 @@
         if (!linked || form.dataset.confirmed === "1") return; // nothing linked: delete directly
         event.preventDefault();
         pendingForm = form;
-        const t = TEXT[form.dataset.kind](linked, form.dataset.label);
+        const order = form.dataset.kind === "field" && config.enrichment_types.some(
+          (type) => type.fields.some((f) => f.id === form.dataset.id && f.content_type === "row_order"));
+        const t = TEXT[order ? "order" : form.dataset.kind](linked, form.dataset.label);
         delTitle.textContent = t.title;
         delMessage.textContent = t.message;
         delCascade.textContent = t.cascade;
@@ -288,14 +296,72 @@
   const fieldForm = document.getElementById("add-field-form");
   document.getElementById("add-field-cancel").addEventListener("click", () => fieldDialog.close());
 
+  function openAddField({ typeId, typeName }, rowOrder) {
+    fieldForm.action = fieldForm.dataset.actionTemplate.replace("__TYPE__", typeId);
+    document.getElementById("add-field-title").textContent = `Add field to ${typeName}`;
+    fieldForm.reset();
+    document.getElementById("add-field-kind-choice").hidden = rowOrder;
+    document.getElementById("add-field-kind").disabled = rowOrder;
+    document.getElementById("add-field-kind-order").hidden = !rowOrder;
+    document.getElementById("add-field-kind-fixed").disabled = !rowOrder;
+    fieldDialog.showModal();
+    document.getElementById("add-field-name").focus();
+  }
+
   function bindAddField(root) {
     root.querySelectorAll(".open-add-field").forEach((button) => {
-      button.addEventListener("click", () => {
-        fieldForm.action = fieldForm.dataset.actionTemplate.replace("__TYPE__", button.dataset.typeId);
-        document.getElementById("add-field-title").textContent = `Add field to ${button.dataset.typeName}`;
-        fieldForm.reset();
-        fieldDialog.showModal();
-        document.getElementById("add-field-name").focus();
+      button.addEventListener("click", () => openAddField(button.dataset, false));
+    });
+    root.querySelectorAll(".open-add-order").forEach((button) => {
+      button.addEventListener("click", () => openAddField(button.dataset, true));
+    });
+  }
+
+  // ---------------------------------------------------------------- sort priority
+  // Saved on Enter or on leaving the box. Anything invalid stays as typed.
+  const priorityDialog = document.getElementById("priority-dialog");
+  let priorityConfirmed = false;
+  document.getElementById("priority-dialog-cancel").addEventListener("click", () => priorityDialog.close());
+  document.getElementById("priority-dialog-ok").addEventListener("click", () => {
+    priorityConfirmed = true;
+    priorityDialog.close();
+  });
+
+  function bindPriorities(etype) {
+    etype.querySelectorAll(".priority-form").forEach((form) => {
+      const input = form.querySelector(".sort-priority");
+      const error = form.querySelector(".priority-error");
+      let sending = null; // the value already on its way
+
+      function commit() {
+        const value = input.value.trim();
+        const valid = /^\d+$/.test(value) && Number(value) <= 2147483647;
+        error.hidden = valid;
+        input.toggleAttribute("aria-invalid", !valid);
+        if (!valid || value === sending || Number(value) === Number(input.defaultValue)) return;
+        sending = value;
+        if (form.dataset.contentType !== "row_order" || Number(value) === 1) {
+          form.requestSubmit();
+          return;
+        }
+        priorityConfirmed = false;
+        priorityDialog.addEventListener("close", () => {
+          if (priorityConfirmed) {
+            form.requestSubmit();
+          } else {
+            sending = null;
+            input.value = input.defaultValue;
+          }
+        }, { once: true });
+        priorityDialog.showModal();
+      }
+
+      input.addEventListener("change", commit);
+      input.addEventListener("input", () => (sending = null));
+      input.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault(); // commit() does the submitting
+        commit();
       });
     });
   }
@@ -406,6 +472,127 @@
         return;
       }
       showProblems(typeId, result.error, result.problems || []);
+    });
+  }
+
+  // ---------------------------------------------------------------- reordering rows
+  // A row is dragged by its handle, or moved with the arrow keys, and saved as
+  // soon as it lands. The page isn't loaded again, so unsaved edits stay put.
+  // Rows only move among those of their group: the ones tied on whatever sorts
+  // ahead of the manual order.
+  const rowsOf = (tbody) => Array.from(tbody.querySelectorAll("tr[data-row-id]"));
+  const groupOf = (row) => rowsOf(row.parentNode).filter((r) => r.dataset.group === row.dataset.group);
+
+  function showNumbers(type, values) {
+    const field = type.fields.find((f) => f.content_type === "row_order");
+    const column = type.fields.indexOf(field) + 1; // after the handle
+    type.enrichments.forEach((e) => {
+      e.values[field.id] = { value: values[e.id] };
+      const row = document.querySelector(`tr[data-row-id="${e.id}"]`);
+      row.cells[column].querySelector(".row-order-value").textContent = values[e.id];
+    });
+  }
+
+  async function saveMove(etype, row) {
+    const tbody = row.parentNode;
+    const type = typeById(etype.dataset.typeId);
+    const data = new FormData();
+    data.set("csrf", document.querySelector('input[name="csrf"]').value);
+    const group = groupOf(row);
+    data.set("previous_id", group[group.indexOf(row) - 1]?.dataset.rowId || "");
+    data.set("next_id", group[group.indexOf(row) + 1]?.dataset.rowId || "");
+    const url = new URL(`${tbody.dataset.moveBase}${row.dataset.rowId}/move`, window.location.href);
+
+    const handle = row.querySelector(".drag-handle");
+    handle.focus(); // moving the row dropped it
+    const unlock = lockEtype(etype); // one move at a time
+    let result = null;
+    try {
+      const resp = await fetch(url, { method: "POST", body: data, headers: { Accept: "application/json" } });
+      result = await resp.json();
+    } catch (err) {
+      result = null;
+    }
+    const order = rowsOf(tbody).map((r) => r.dataset.rowId);
+    if (result && result.ok) {
+      // "Row N" and the delete dialog's choices go by this order.
+      type.enrichments.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      showNumbers(type, result.values);
+      unlock();
+    } else if (result) {
+      // Out of date: show what's there now, with the reason at the top.
+      carryEdits();
+      window.history.scrollRestoration = "manual";
+      window.location.reload();
+    } else {
+      // Put the rows back as they were. Reloading could lose the edits.
+      type.enrichments.forEach((e) => tbody.append(document.querySelector(`tr[data-row-id="${e.id}"]`)));
+      unlock();
+      showMessage("Couldn't move the row", "The server didn't respond as expected, so the move may not "
+        + "have been saved. If you've been signed out, sign in again in another tab, then try again.", [],
+      { focus: handle });
+    }
+  }
+
+  function dragRow(etype, row, start) {
+    const tbody = row.parentNode;
+    const original = rowsOf(tbody);
+    const following = row.nextElementSibling;
+    row.classList.add("dragging");
+
+    // The other rows move around the pointer; the dragged one goes before the
+    // first whose middle is below it.
+    const onMove = (event) => {
+      if (event.pointerId !== start.pointerId) return;
+      const others = groupOf(row).filter((r) => r !== row);
+      if (!others.length) return;
+      const next = others.find((other) => {
+        const box = other.getBoundingClientRect();
+        return event.clientY < box.top + box.height / 2;
+      });
+      const before = next || others[others.length - 1].nextElementSibling;
+      if (before !== row.nextElementSibling) tbody.insertBefore(row, before);
+    };
+    const finish = (save) => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onCancel);
+      document.removeEventListener("keydown", onKey);
+      row.classList.remove("dragging");
+      const moved = rowsOf(tbody).some((r, i) => r !== original[i]);
+      if (save && moved) saveMove(etype, row);
+      else if (moved) tbody.insertBefore(row, following);
+    };
+    const onUp = (event) => event.pointerId === start.pointerId && finish(true);
+    const onCancel = (event) => event.pointerId === start.pointerId && finish(false);
+    const onKey = (event) => event.key === "Escape" && finish(false);
+
+    // On the document: moving the row would end a capture by its handle.
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onCancel);
+    document.addEventListener("keydown", onKey);
+  }
+
+  function bindRowOrder(etype) {
+    etype.querySelectorAll(".drag-handle").forEach((handle) => {
+      const row = handle.closest("tr");
+      handle.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault(); // no text selection while dragging
+        // Touch captures the pointer to the handle; let the events through.
+        if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+        dragRow(etype, row, event);
+      });
+      handle.addEventListener("keydown", (event) => {
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        event.preventDefault(); // not a scroll
+        const up = event.key === "ArrowUp";
+        const other = up ? row.previousElementSibling : row.nextElementSibling;
+        if (!other || other.dataset.group !== row.dataset.group) return;
+        row.parentNode.insertBefore(row, up ? other : other.nextElementSibling);
+        saveMove(etype, row);
+      });
     });
   }
 
@@ -742,6 +929,8 @@
     bindDeleteForms(etype);
     bindAddField(etype);
     bindValuesForm(etype);
+    bindRowOrder(etype);
+    bindPriorities(etype);
     bindChangeMarks(etype); // after bindTimeInputs has filled the times in
   }
 

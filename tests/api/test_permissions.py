@@ -89,6 +89,8 @@ ROUTES = [
     Route("POST", C + "/enrichment-types/{etype}/enrichments", 201, ORG_ADMIN),
     Route("PUT", C + "/enrichment-types/{etype}/values", 200, ORG_ADMIN,
           {"values": {"{enrichment}": {"{field}": "Large"}}}),
+    Route("PATCH", C + "/enrichments/{enrichment}", 200, ORG_ADMIN,
+          {"previous_id": None, "next_id": None}),
     Route("DELETE", C + "/enrichments/{enrichment}", 200, ORG_ADMIN, {"cascade": True}),
 
     Route("GET", M + "/windows", 200, ORG_MEMBERS),
@@ -237,6 +239,8 @@ CROSS_ORG = [
           {"values": {"{enrichment}": {"{field}": "Large"}}}),
     Route("PATCH", G + "/fields/{field}", 404, ("other_admin",), {"hidden": True}),
     Route("DELETE", G + "/fields/{field}", 404, ("other_admin",), {"cascade": True}),
+    Route("PATCH", G + "/enrichments/{enrichment}", 404, ("other_admin",),
+          {"previous_id": None, "next_id": None}),
     Route("DELETE", G + "/enrichments/{enrichment}", 404, ("other_admin",), {"cascade": True}),
     Route("DELETE", G + "/enrichments/{globex_enrichment}", 404, ("other_admin",),
           {"reassign_to": "{enrichment}"}),

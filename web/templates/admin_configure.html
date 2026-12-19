@@ -110,10 +110,21 @@
             <table class="values-table">
               <thead>
                 <tr>
+                  {% if t.reorderable %}<th scope="col" class="drag-col"><span class="visually-hidden">Move</span></th>{% endif %}
                   {% for f in t.fields %}
                     <th scope="col" class="{{ 'hidden-field' if f.hidden }}">
                       <span>{{ f.name }}</span>
                       <span class="field-kind">{{ f.content_type }}</span>
+                      <div class="field-controls">
+                      <form method="post" action="{{ base }}/fields/{{ f.id }}/priority" class="inline-form priority-form"
+                            data-content-type="{{ f.content_type }}" data-background-form novalidate>
+                        <input type="hidden" name="csrf" value="{{ csrf }}">
+                        <input type="hidden" name="type_id" value="{{ t.id }}">
+                        <input type="text" name="sort_priority" class="sort-priority" inputmode="numeric" autocomplete="off"
+                               value="{{ f.sort_priority }}" aria-label="Sort priority of {{ f.name }}"
+                               title="Sort priority: lower numbers sort first, 0 is not sorted">
+                        <span class="priority-error" role="alert" hidden>Use a whole number, 0 or more.</span>
+                      </form>
                       <form method="post" action="{{ base }}/fields/{{ f.id }}/hidden" class="inline-form" data-background-form>
                         <input type="hidden" name="csrf" value="{{ csrf }}">
                         <input type="hidden" name="type_id" value="{{ t.id }}">
@@ -124,27 +135,41 @@
                         </button>
                       </form>
                       <form method="post" action="{{ base }}/fields/{{ f.id }}/delete" class="inline-form needs-delete-dialog"
-                            data-kind="field" data-id="{{ f.id }}" data-linked="{{ f.value_count }}" data-label="{{ f.name }}">
+                            id="delete-field-{{ f.id }}" data-kind="field" data-id="{{ f.id }}" data-linked="{{ f.value_count }}" data-label="{{ f.name }}">
                         <input type="hidden" name="csrf" value="{{ csrf }}">
                         <input type="hidden" name="type_id" value="{{ t.id }}">
                         <input type="hidden" name="mode" value="">
                         <button type="submit" class="danger col-delete" aria-label="Delete column {{ f.name }}"
                                 title="Delete this column and its values">Delete</button>
                       </form>
+                      </div>
                     </th>
                   {% endfor %}
                   <th scope="col" class="actions-col">
                     <button type="button" class="open-add-field" data-type-id="{{ t.id }}" data-type-name="{{ t.name }}">Add Field</button>
+                    {% if not t.fields|selectattr('content_type', 'equalto', 'row_order')|list %}
+                      <button type="button" class="open-add-order" data-type-id="{{ t.id }}" data-type-name="{{ t.name }}"
+                              title="Arrange rows by drag and drop. This overrides other sort priorities.">Add Row Order</button>
+                    {% endif %}
                   </th>
+                  <th scope="col"><span class="visually-hidden">Delete row</span></th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody data-move-base="{{ base }}/enrichments/">
                 {% for e in t.enrichments %}
-                  <tr>
+                  <tr data-row-id="{{ e.id }}" data-group="{{ e.group }}">
+                    {% if t.reorderable %}
+                      <td class="drag-col">
+                        <button type="button" class="drag-handle" aria-label="Move row"
+                                title="Drag to reorder, or press the up and down arrow keys">⠿</button>
+                      </td>
+                    {% endif %}
                     {% for f in t.fields %}
                       {% set v = e['values'].get(f.id) %}
                       <td>
-                        {% if f.content_type == 'text' %}
+                        {% if f.content_type == 'row_order' %}
+                          <span class="row-order-value">{{ v.value if v else '' }}</span>
+                        {% elif f.content_type == 'text' %}
                           <input type="text" name="t|{{ e.id }}|{{ f.id }}" form="values-{{ t.id }}" maxlength="255"
                                  value="{{ v.value if v else '' }}" aria-label="{{ f.name }}">
                         {% else %}
@@ -164,17 +189,18 @@
                         {% endif %}
                       </td>
                     {% endfor %}
+                    <td></td>{# nothing under the header's buttons #}
                     <td class="actions-col">
                       <button type="submit" form="delete-row-{{ e.id }}" class="danger">Delete</button>
                     </td>
                   </tr>
                 {% else %}
-                  <tr><td colspan="{{ t.fields|length + 1 }}" class="hint">No rows yet.</td></tr>
+                  <tr><td colspan="{{ t.fields|length + (3 if t.reorderable else 2) }}" class="hint">No rows yet.</td></tr>
                 {% endfor %}
               </tbody>
             </table>
           </div>
-          {% if not t.fields %}<p class="hint">Add a field to start describing this enrichment's options.</p>{% endif %}
+          {% if not t.fields|rejectattr('content_type', 'equalto', 'row_order')|list %}<p class="hint">Add a field to start describing this enrichment's options.</p>{% endif %}
           <div class="row etype-actions">
             <button type="submit" form="add-row-{{ t.id }}">Add Row</button>
             <button type="submit" form="values-{{ t.id }}" class="primary" {% if not t.enrichments %}disabled{% endif %}>Update Values</button>
@@ -222,15 +248,30 @@
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <label for="add-field-name">Name</label>
       <input type="text" id="add-field-name" name="name" maxlength="255" required>
-      <label for="add-field-kind">Content type</label>
-      <select id="add-field-kind" name="content_type">
-        {% for ct in config.content_types %}<option value="{{ ct }}">{{ ct }}</option>{% endfor %}
-      </select>
+      {# The row_order type is only added by the Add Row Order button. #}
+      <div id="add-field-kind-choice" class="stacked">
+        <label for="add-field-kind">Content type</label>
+        <select id="add-field-kind" name="content_type">
+          {% for ct in config.content_types if ct != 'row_order' %}<option value="{{ ct }}">{{ ct }}</option>{% endfor %}
+        </select>
+      </div>
+      <p id="add-field-kind-order" hidden>Content type: row_order</p>
+      <input type="hidden" id="add-field-kind-fixed" name="content_type" value="row_order" disabled>
       <div class="dialog-actions">
         <button type="button" id="add-field-cancel">Cancel</button>
         <button type="submit">Add Field</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="priority-dialog" aria-labelledby="priority-dialog-title">
+    <h2 id="priority-dialog-title">Change the drag-and-drop priority?</h2>
+    <p>At any priority other than 1, other fields can sort ahead of the order you arrange by hand.
+       At 0 that order isn't used.</p>
+    <div class="dialog-actions">
+      <button type="button" id="priority-dialog-cancel">Cancel</button>
+      <button type="button" id="priority-dialog-ok" class="primary">Change it</button>
+    </div>
   </dialog>
 
   <dialog id="when-dialog" aria-labelledby="when-dialog-title">

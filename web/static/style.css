@@ -597,8 +597,9 @@ body.volunteer {
 }
 
 /* ---------- admin layout ---------- */
+/* The full window: tables that still don't fit scroll sideways. */
 body.admin {
-  max-width: 64rem;
+  max-width: none;
 }
 
 .admin-layout {
@@ -990,9 +991,8 @@ body.admin {
   background: var(--surface-page);
 }
 
+/* The controls follow the name. */
 .etype-header h3 {
-  flex: 1;
-  min-width: 8rem;
   margin: 0;
 }
 
@@ -1030,6 +1030,7 @@ body.admin {
 }
 
 .table-wrap {
+  position: relative; /* keeps .visually-hidden cells from widening the page */
   overflow-x: auto;
 }
 
@@ -1040,7 +1041,8 @@ body.admin {
 
 .values-table th,
 .values-table td {
-  padding: var(--space-1) var(--space-2);
+  /* Narrow sides, so a few columns and their controls fit without scrolling. */
+  padding: var(--space-1);
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
@@ -1067,6 +1069,60 @@ body.admin {
   color: var(--text-muted);
   font-size: var(--text-xs);
   font-weight: normal;
+}
+
+.values-table .drag-col {
+  padding-inline: var(--space-1);
+}
+
+/* touch-action: a finger on the handle drags the row instead of scrolling. */
+.drag-handle {
+  min-height: var(--control-height-compact);
+  padding: 0 var(--space-2);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.values-table tr.dragging {
+  background: var(--selected-bg);
+}
+
+.values-table tr.dragging .drag-handle {
+  cursor: grabbing;
+}
+
+/* A column's controls, on the line under its name. */
+.field-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+.sort-priority {
+  width: 3rem;
+  min-height: var(--control-height-compact);
+  font-weight: normal;
+}
+
+/* Under its box, wrapping rather than widening the column. */
+.priority-error {
+  display: block;
+  width: 6rem;
+  white-space: normal;
+  color: var(--status-error);
+  font-size: var(--text-xs);
+  font-weight: normal;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .values-table .when-text {

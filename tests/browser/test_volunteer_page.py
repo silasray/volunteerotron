@@ -103,7 +103,7 @@ def test_options_render_by_interaction(page, options):
     roles, shirt, slot = page.find_all("#enrichments fieldset")
     # In the order the API gives (by visible values); an option with none says so.
     assert [l.text for l in roles.find_elements("css selector", "label")] == [
-        "(no details)", "Gate", "Kitchen", "Parking lot"]
+        "Gate", "Kitchen", "Parking lot", "(no details)"]
     # Single choice: a dropdown whose blank first choice submits nothing.
     assert [o.text for o in shirt.find_elements("css selector", "option")] == ["", "Large", "Small"]
     # Calendar values in local time, with the date.

@@ -6,7 +6,9 @@ sensible defaults, everything else passed as keyword arguments.
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import func, select
 
+from api import ordering
 from api.auth import issue_token
 from api.models import (
     CalendarEnrichment,
@@ -16,6 +18,7 @@ from api.models import (
     EnrichmentType,
     Event,
     Organization,
+    RowOrderEnrichment,
     TextEnrichment,
     User,
     UserOrganization,
@@ -126,7 +129,9 @@ def make_type(db_ctx):
         db_ctx.add(etype)
         for field_name, kind, hidden in fields:
             db_ctx.add(EnrichmentFragmentType(enrichment_type=etype, name=field_name,
-                                              content_type=ContentType(kind), hidden=hidden))
+                                              content_type=ContentType(kind), hidden=hidden,
+                                              # as the API creates them
+                                              sort_priority=int(kind == "row_order")))
         db_ctx.commit()
         return etype
     return make
@@ -143,6 +148,12 @@ def make_option(db_ctx):
     def make(etype, values=None):
         option = Enrichment(enrichment_type=etype)
         db_ctx.add(option)
+        order = ordering.order_field(etype)
+        if order is not None:  # numbered after the others, as by Add Row
+            last = db_ctx.scalar(select(func.max(RowOrderEnrichment.value))
+                                 .filter_by(enrichment_fragment_type_id=order.id)) or 0
+            db_ctx.add(RowOrderEnrichment(enrichment=option, enrichment_fragment_type=order,
+                                          value=last + ordering.SPACING))
         for name, value in (values or {}).items():
             fld = field(etype, name)
             if fld.content_type is ContentType.TEXT:

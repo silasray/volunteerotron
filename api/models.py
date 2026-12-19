@@ -344,6 +344,7 @@ class VolunteerInteraction(enum.Enum):
 class ContentType(enum.Enum):
     TEXT = "text"
     CALENDAR = "calendar"
+    ROW_ORDER = "row_order"  # the rows' manual order; see ordering.py
 
 
 class EnrichmentType(db.Model):
@@ -375,6 +376,8 @@ class EnrichmentFragmentType(db.Model):
         db.Uuid, db.ForeignKey("enrichment_type.id"), nullable=False, index=True
     )
     content_type = db.Column(_enum_column(ContentType, "content_type"), nullable=False)
+    # Which fields rows are sorted by: lower first, 0 not at all (see ordering.py).
+    sort_priority = db.Column(db.Integer, nullable=False, default=0, server_default="0")
 
     enrichment_type = db.relationship("EnrichmentType", back_populates="fragment_types")
 
@@ -385,6 +388,7 @@ class EnrichmentFragmentType(db.Model):
             "hidden": self.hidden,
             "enrichment_type_id": str(self.enrichment_type_id),
             "content_type": self.content_type.value,
+            "sort_priority": self.sort_priority,
         }
 
 
@@ -397,6 +401,7 @@ class Enrichment(db.Model):
     enrichment_type = db.relationship("EnrichmentType", back_populates="enrichments")
     text_fragments = db.relationship("TextEnrichment", back_populates="enrichment")
     calendar_fragments = db.relationship("CalendarEnrichment", back_populates="enrichment")
+    row_order_fragments = db.relationship("RowOrderEnrichment", back_populates="enrichment")
     offer_enrichments = db.relationship("VolunteerOfferEnrichment", back_populates="enrichment")
 
     def to_dict(self):
@@ -457,6 +462,30 @@ class CalendarEnrichment(db.Model):
         }
 
 
+class RowOrderEnrichment(db.Model):
+    CONTENT_TYPE = ContentType.ROW_ORDER  # the field content type this class stores
+
+    id = db.Column(db.Uuid, primary_key=True, default=uuid.uuid4)
+    enrichment_id = db.Column(
+        db.Uuid, db.ForeignKey("enrichment.id"), nullable=False, index=True
+    )
+    enrichment_fragment_type_id = db.Column(
+        db.Uuid, db.ForeignKey("enrichment_fragment_type.id"), nullable=False, index=True
+    )
+    value = db.Column(db.Integer, nullable=False)  # set by ordering.py, never typed
+
+    enrichment = db.relationship("Enrichment", back_populates="row_order_fragments")
+    enrichment_fragment_type = db.relationship("EnrichmentFragmentType")
+
+    def to_dict(self):
+        return {
+            "id": str(self.id),
+            "enrichment_id": str(self.enrichment_id),
+            "enrichment_fragment_type_id": str(self.enrichment_fragment_type_id),
+            "value": self.value,
+        }
+
+
 class VolunteerOfferEnrichment(TimestampMixin, db.Model):
     id = db.Column(db.Uuid, primary_key=True, default=uuid.uuid4)
     volunteer_offer_id = db.Column(
@@ -500,7 +529,7 @@ class RateLimit(db.Model):
     expires_at = db.Column(db.Float, nullable=False, index=True)
 
 
-_FRAGMENT_CLASSES = (TextEnrichment, CalendarEnrichment)
+_FRAGMENT_CLASSES = (TextEnrichment, CalendarEnrichment, RowOrderEnrichment)
 
 
 def _check_fragment(session, fragment):

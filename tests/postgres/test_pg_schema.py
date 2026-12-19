@@ -112,7 +112,8 @@ def test_content_type_rename_keeps_data(api_app, event, make_type):
     assert kinds("fragment_type") == [("Label", "text"), ("When", "calendar")]
     migrate(api_app)
     assert "content_type" in enum_types(api_app) and "fragment_type" not in enum_types(api_app)
-    assert kinds("content_type") == [("Label", "text"), ("When", "calendar")]
+    # Upgrading to head also gives every existing type its "Order" field.
+    assert kinds("content_type") == [("Label", "text"), ("Order", "row_order"), ("When", "calendar")]
 
 
 # ---------------------------------------------------------------- constraints exist in the database

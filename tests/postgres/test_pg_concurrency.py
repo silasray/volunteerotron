@@ -10,11 +10,15 @@ just before it inserts its row, a second connection commits the same row, as
 the other tab would have.
 """
 import threading
+import uuid
 
 import pytest
 from sqlalchemy import event, func, insert, select
 
 from api.models import (
+    Enrichment,
+    EnrichmentType,
+    RowOrderEnrichment,
     VolunteerOffer,
     VolunteerOfferEnrichment,
     VolunteerWindowOffer,
@@ -127,3 +131,52 @@ def test_concurrent_counts_are_exact(api_app):
         t.join()
     assert errors == []
     assert sorted(hits) == list(range(1, 21))
+
+
+# ---------------------------------------------------------------- row order
+
+
+@pytest.mark.parametrize("action", ["add", "move"])
+def test_row_changes_wait_for_each_other(api, event, make_type, make_option, make_user, add_member,
+                                         auth, db_ctx, action):
+    """While one request is changing a type's rows, another waits, then works
+    from what the first one committed."""
+    user = make_user("admin")
+    add_member(user, event.organization, is_admin=True)
+    headers = auth(user)
+    etype = make_type(event, fields=(("Order", "row_order", True),))
+    a, b = make_option(etype), make_option(etype)
+    order_id = etype.fragment_types[0].id
+    config = "/api/admin/event-config/acme/spring-fair"
+    type_id, a_id, b_id = etype.id, a.id, b.id
+    responses = []
+
+    def send():
+        if action == "add":
+            responses.append(api.post(f"{config}/enrichment-types/{type_id}/enrichments", headers=headers))
+        else:  # "b to the top", true until the other change below
+            responses.append(api.patch(f"{config}/enrichments/{b_id}", headers=headers,
+                                       json={"previous_id": None, "next_id": str(a_id)}))
+
+    with db.engine.connect() as other:
+        with other.begin():
+            other.execute(select(EnrichmentType.id).filter_by(id=type_id).with_for_update())
+            added_id = uuid.uuid4()
+            other.execute(insert(Enrichment).values(id=added_id, enrichment_type_id=type_id))
+            other.execute(insert(RowOrderEnrichment).values(
+                enrichment_id=added_id, enrichment_fragment_type_id=order_id, value=1))
+            request = threading.Thread(target=send)
+            request.start()
+            request.join(timeout=1)
+            assert request.is_alive(), "it should be waiting for the lock"
+        request.join(timeout=10)
+
+    if action == "add":
+        assert responses[0].status_code == 201
+        db_ctx.expire_all()
+        added = db_ctx.scalar(select(RowOrderEnrichment).filter_by(
+            enrichment_id=uuid.UUID(responses[0].json["id"])))
+        assert added.value == 3_000_000  # after the last of the two it waited behind
+    else:
+        assert responses[0].status_code == 409  # "a" isn't the top any more
+

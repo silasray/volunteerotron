@@ -25,6 +25,7 @@ from api.models import (
     EnrichmentType,
     Event,
     Organization,
+    RowOrderEnrichment,
     User,
     UserOrganization,
     VolunteerInteraction,
@@ -59,9 +60,13 @@ def build_world(session):
         fld = EnrichmentFragmentType(enrichment_type=etype, name="Size",
                                      content_type=ContentType.TEXT)
         option = Enrichment(enrichment_type=etype)
+        order = EnrichmentFragmentType(enrichment_type=etype, name="Order",
+                                       content_type=ContentType.ROW_ORDER, hidden=True,
+                                       sort_priority=1)
+        number = RowOrderEnrichment(enrichment=option, enrichment_fragment_type=order, value=1_000_000)
         offer = VolunteerOffer(event=event, email=email, name="Vol")
         signup = VolunteerWindowOffer(volunteer_offer=offer, volunteer_window=window)
-        session.add_all([org, event, window, etype, fld, option, offer, signup,
+        session.add_all([org, event, window, etype, fld, option, order, number, offer, signup,
                          VolunteerOfferEnrichment(volunteer_offer=offer, enrichment=option)])
         return {"org": org, "window": window, "etype": etype, "field": fld,
                 "enrichment": option, "signup": signup}

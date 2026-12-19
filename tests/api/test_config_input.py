@@ -94,8 +94,8 @@ def test_interaction_change_is_checked(api, admin, event, make_type):
 
 @pytest.mark.parametrize("body, message", [
     ({"content_type": "text"}, "name is required"),
-    ({"name": "Size"}, "content type must be one of: text, calendar"),
-    ({"name": "Size", "content_type": "number"}, "content type must be one of: text, calendar"),
+    ({"name": "Size"}, "content type must be one of: text, calendar, row_order"),
+    ({"name": "Size", "content_type": "number"}, "content type must be one of: text, calendar, row_order"),
 ])
 def test_field_input(api, admin, event, make_type, db_ctx, body, message):
     etype = make_type(event, fields=())

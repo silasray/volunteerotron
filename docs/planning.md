@@ -4,7 +4,7 @@ Design notes for known issues, planned work and design decisions.
 
 | Item | Status |
 |---|---|
-| [Enrichment row order](#enrichment-row-order) | Deferred (2026-12-17). No option chosen. |
+| [Enrichment row order](#enrichment-row-order) | Implemented (2026-12-19). Postgres tests passed (2026-12-19). |
 | [Options with no visible values](#options-with-no-visible-values) | Design decision. Current behavior, no change planned. |
 | [Switching to single-choice](#switching-to-single-choice) | TODO (expected-failure test). |
 | [Single-choice limit](#single-choice-limit) | TODO (expected-failure test). Can happen today. |
@@ -16,82 +16,135 @@ Design notes for known issues, planned work and design decisions.
 | [Password changes and existing sessions](#password-changes-and-existing-sessions) | Open. Not scheduled. |
 | [README setup order for Postgres](#readme-setup-order-for-postgres) | Open. Not scheduled. |
 | [Migrating auto-created SQLite databases](#migrating-auto-created-sqlite-databases) | Open. Not scheduled. |
+| [Retrying after a session expires](#retrying-after-a-session-expires) | Open. Not scheduled. |
+| [Manage page at full width](#manage-page-at-full-width) | Open. Not scheduled. |
+| [Editing order values directly](#editing-order-values-directly) | Idea to consider. Not scheduled. |
+
+## Design guidelines
+
+- **The signup page should be comfortable on mobile.**
+- **The admin pages are designed for desktop browsers first.** Nothing may be blocked on mobile, but admin behaviors don't need to be optimized for it.
+- **A layout may not fit the window, but it must never make a feature inaccessible.**
 
 ## Enrichment row order
 
-### Problem
+Designed and implemented 2026-12-19, mainly in [api/ordering.py](../api/ordering.py). The Postgres tests passed the same day.
 
-On an event's configure page, **Add Row puts the new row at a random position** among that enrichment type's rows. An admin entering a list (fill in a row, Add Row, fill in the next) has to hunt for each new blank row, and the finished list isn't in the order it was entered.
+### Goals
 
-To reproduce, open a type that has several rows and click Add Row a few times, typing a value into each new row. With n existing rows, the new one lands last only 1 time in n + 1.
+- Admins can arrange rows by drag and drop, or sort them by their values.
+- The admin page and the signup page show rows in the same order.
+- A new row appears at the bottom.
 
-### Cause
+The manage page shows only computed columns, not lists of rows, so it isn't affected.
 
-`Enrichment` in [api/models.py](../api/models.py) records nothing about order: it has no position and no creation time, and its id is a random UUIDv4. `get_config` in [api/event_config.py](../api/event_config.py) sorts rows by that id, which is stable from one load to the next but arbitrary.
+### Model
 
-The order the existing rows were created in was never stored, so no fix can recover it.
+- A new content type, `row_order`. An `EnrichmentFragmentType` of this type is a field like any other: named, hidden or shown, added and deleted. There is at most one per enrichment type.
+- Its values are integers, one per row, in a new table alongside `TextEnrichment` and `CalendarEnrichment`.
+- `EnrichmentFragmentType` gains an integer sort priority, default 0.
+- `Enrichment.position` is not needed.
 
-### Where row order shows
+The one-per-type rule is checked in the API while holding the enrichment type's lock, so it needs no extra index.
 
-There are two independent orderings.
+### Sort order
 
-| Where | Ordered by | Set in |
-|---|---|---|
-| Configure page: the table | id | `get_config` |
-| Configure page: "Row N" in save errors | id | `showProblems` in [admin_configure.js](../web/static/admin_configure.js), from `get_config`'s order |
-| Configure page: "move their choices to" when deleting a row | id | `candidates` in the same file, from `get_config`'s order |
-| Signup page: options, both checkboxes and dropdowns | visible values | `_enrichment_type_form` in [api/routes.py](../api/routes.py) |
+Priority 0 means the field isn't sorted by. Otherwise lower numbers sort first. Fields with equal priority are taken with `row_order` first, then left to right: the admin page's column order, which is by field name.
 
-Changing `get_config` alone fixes the configure page and leaves signup as it is. The signup sort is a stand-in (its comment says "No ordering column exists yet") with its own limits:
+| Content type | Ascending by |
+|---|---|
+| `row_order` | Number |
+| `text` | Value, ignoring case |
+| `calendar` | Start, then end |
 
-- It compares text literally: "Grade 1, Grade 10, Grade 2, Kindergarten", and "Zebra" before "apple".
-- The field whose name sorts first is compared first. A type with `name` and `time` fields sorts by name, but one with `class` and `at` sorts by time.
-- A row with no visible values, such as one just added, comes first, as "(no details)" (see [Options with no visible values](#options-with-no-visible-values)).
-- Options with the same visible values have no defined order, as the relationship is loaded without an `order_by`.
+- Empty values sort last.
+- Rows that tie on every sorted field, including when no field has a priority, are ordered by their other visible values, left to right, then by id. A `row_order` field at priority 0 plays no part.
+- **Hidden fields sort like any other.** The server does the sorting, and hidden values never go to volunteers. The order can hint at them, but only if an admin gives a hidden field a priority.
 
-### Requirements for a fix
+Sorting is an `ORDER BY` with a join for each sorted field, built in one shared place in the API.
 
-- A new row appears last on the configure page, and stays there when edited.
-- Existing rows keep the configure order they have now.
-- The order is total and the same on SQLite and Postgres, so ties need a tiebreak such as id.
-- It holds when rows are added from different Lambda instances.
-- Signup order must not reveal hidden values. Today's sort deliberately ignores them (`test_option_order_uses_visible_values_only`).
+A `row_order` field is created with priority 1, so manual order overrides other priorities. Changing it to anything but 1 shows a warning to confirm. Cancelling returns the box to the saved priority. Other fields are created with priority 0.
 
-### Options
+### Setting a priority
 
-| | A. Creation time | B. Time-ordered id | C. Position |
-|---|---|---|---|
-| Change | Add `created_on` to `Enrichment` | Create new rows with UUIDv7 ids | Add an integer `position` to `Enrichment` |
-| Sort by | `created_on`, then id | UUID version, then id | `position`, then id |
-| Migration | Yes | No | Yes |
-| Existing rows | Backfill one shared past time, so id keeps their order | Untouched | Backfill numbers in current id order, per type |
-| Can support manual reordering | No | No | Yes |
+- A typed value is entered on Enter or on leaving the box.
+- It saves immediately and keeps unsaved cell edits, through the field's `PATCH` endpoint.
+- Anything but a whole number of 0 or more shows an error. The typed value stays in the box, and the saved priority doesn't change.
 
-**A. Creation time.** The simplest to understand. `TimestampMixin` already provides the column, along with an `updated_on` that would need backfilling too. Order between instances is only as exact as their clocks, which is ample for rows added by hand.
+### The `row_order` field
 
-**B. Time-ordered id.** The only option without a schema change, but the least obvious:
+- An enrichment without one shows an **Add Row Order** button to the right of the field headers. Tooltip: "Arrange rows by drag and drop. This overrides other sort priorities."
+- The button, the only way to add one, opens the usual Add Field dialog with the content type preset. The dialog's content type list doesn't offer `row_order`. The admin chooses the name, and the usual duplicate name rule applies.
+- New enrichment types get one automatically, named "Order".
+- It is created hidden. Hiding and showing then work as for any field: if shown, volunteers see the numbers, and it counts as a visible field that makes the enrichment available.
+- It is always the rightmost column. Values are displayed and can't be edited. Dialogs that name a row by its values include the number.
+- Its column's Delete button deletes the field and its values after a confirmation, like any field with values. The manual order is lost.
+- Adding it to an enrichment with rows numbers them 1,000,000, 2,000,000 and so on, in the order the other sort rules give, so nothing moves.
 
-- Sorting by id alone is not enough, because v7 ids sort before most existing v4 ids. The version has to be compared first.
-- Python 3.13, the Lambda runtime, has no `uuid.uuid7` (added in 3.14), so it needs a small helper or a dependency. Postgres 18's `uuidv7()` wouldn't cover SQLite.
-- Signup sends option ids to the browser, so their creation times would become public.
+### Positions
 
-**C. Position.** The most flexible. A new row gets the type's highest position plus one. Two simultaneous adds can get the same number, which the id tiebreak makes harmless unless reordering later needs positions to be unique. Reordering itself would be separate work (API and UI).
+- Spacing is 1,000,000.
+- A new row gets the last number plus 1,000,000.
+- A moved row gets a number between its new neighbors. Moving to the top or bottom steps 1,000,000 past the end, but never below 1.
+- A move writes only the moved row. When there is no free number for it, it ties with a neighbor, and the usual tie rules order the two until rows are dragged apart. Numbers are shown, so an admin can see a tie.
+- If a new row's number wouldn't fit in a 32-bit integer, the type's rows are renumbered in the same transaction.
+- Deleting a row leaves a gap.
+- Adds, moves and deletes, including of a whole enrichment, lock the enrichment type.
+- A list too long to renumber (over 2,147 rows) is refused with a clear error.
 
-### Open questions
+### Dragging
 
-1. **Should signup follow the configure order?** That would let "Kindergarten" come before "Grade 1", but existing events' options would switch from alphabetical to today's arbitrary id order unless backfilled by visible values or reordered by hand. Backfilling by visible values conflicts with keeping the current configure order.
-2. **Will admins need to reorder rows?** If so, only C supports it.
+- Available only with a `row_order` field whose priority isn't 0. Otherwise there are no handles or arrow key moves.
+- Priority 0 affects only sorting and dragging. The field still numbers new rows, so restoring the priority restores the arrangement.
+- Allowed only between rows that tie on every field sorted ahead of `row_order`.
+- Drag a handle, in its own column on the left, or use the up and down arrow keys. Rows shift as you drag, Escape cancels, and the move saves on release.
+- The page sends the two new neighbors from the same tie group, with null at the group's edge. The server takes the number midway between them, or 1,000,000 before or after the only one. The result is kept between 1 and the largest 32-bit integer.
+- The request names the two neighbors. If they are no longer adjacent, or a named row is gone, the server answers 409 and the page reloads with a message, keeping unsaved edits.
+- If the server doesn't respond, the rows snap back and a dialog explains, with no reload.
+- If two admins move the same row, the last move wins.
+- The enrichment's text boxes are briefly disabled while a move saves. Success shows no message.
 
-### Suggested direction
+### Unsaved edits
 
-This is a suggestion, not a decision. If the answer to both questions is no, use A and change only `get_config`. If either is yes, use C, since an order that volunteers see will probably need to be adjustable.
+Rows never move while an admin is typing. They take their new order after saving.
 
-### When implementing
+### Migration
 
-- For A or C, generate the migration against Postgres (see [Changing the schema](../README.md#changing-the-schema)). Test it on databases that already have rows, on both SQLite and Postgres. A SQLite database built by `AUTO_CREATE_TABLES` won't gain the column at startup, because only missing tables are created.
-- Add tests that a new row is last, that editing doesn't move it, and that existing rows keep their order.
-- `row_number` in [test_configure_page.py](../tests/browser/test_configure_page.py) assumes id order and will need updating.
-- If signup order changes, so must `test_option_order_uses_visible_values_only` and `test_options_order_by_calendar_start` in [test_fragment_visibility.py](../tests/api/test_fragment_visibility.py), and `test_options_render_by_interaction` in [test_volunteer_page.py](../tests/browser/test_volunteer_page.py).
+- Every existing enrichment type gets a hidden `row_order` field named "Order", with priority 1. Rows are numbered in the order signup shows them today, so volunteers see no change: by visible values in field name order, comparing case as today, rows without any first, then by id. A type with every field hidden is numbered by id.
+- An existing type with a field already named "Order" ends up with two. Only the content type matters.
+- Other fields get priority 0.
+- This replaces the unreleased `position` migration (`d5b8e2a1f637`). A database upgraded with it must be downgraded first.
+- Downgrading removes the `row_order` fields and their values.
+
+Two database limits the migration handles. Only the SQLite one has been tried:
+
+- **Postgres** can't use a new enum value in the transaction that adds it, so adding `row_order` must be committed before the fields are inserted.
+- **SQLite** needs `enrichment_fragment_type` rebuilt to allow the new value. Other tables refer to it and foreign keys are enforced, so test on a database that has values.
+
+### Rollout
+
+- A SQLite database built by `AUTO_CREATE_TABLES` needs [stamping and upgrading](#migrating-auto-created-sqlite-databases).
+- On AWS, run `migrate` right after `sam deploy`. Code that reads the new column fails until it finishes.
+
+### Tests
+
+- Sorting: each content type, priorities and ties, empty values, the fallback, and hidden fields, whose values must not reach volunteers.
+- The admin and signup pages give the same order.
+- The `row_order` field: added by default, one per type, not editable, removed and re-added without rows moving.
+- Positions: adds, moves, moves within a tie group, stale moves, ties and renumbering.
+- Priorities: invalid input, and the warning with its cancel.
+- Reordering with unsaved edits, including a refused move.
+- The migration on SQLite and Postgres with data, including time slots staying in start order.
+- Concurrent adds and moves on Postgres.
+
+### Alternatives considered
+
+| Option | Why not |
+|---|---|
+| `position` column on `Enrichment` | Separate from value sorting, so each needs its own rules |
+| Creation time, or time-ordered ids | No reordering |
+| Linked list | Every read has to walk the chain, and a faulty write can break it |
+| Separate ordering table | Renumbers as many rows, and adds a join |
 
 ## Options with no visible values
 
@@ -201,3 +254,21 @@ The rule is stated at the top of [test_fragment_visibility.py](../tests/api/test
 3. `flask --app api db check`, which should find no new operations.
 
 Don't use `stamp head` unless the schema is current. On an older file it succeeds, and so does `db upgrade` afterwards, but the missing columns are never added. Only `db check` shows it. To recover, stamp the correct revision and upgrade again.
+
+## Retrying after a session expires
+
+**Today:** when an admin's session has expired, a background save fails with advice to sign in again in another tab and retry. From reading the code, the retry fails too: signing in issues a new CSRF token, and the open page still sends the old one (`login` and `_check_csrf` in [web/admin.py](../web/admin.py)). Reloading works but loses unsaved edits. It hasn't been reproduced.
+
+**Needed:** let the open page retry successfully, or keep its edits across a reload. It affects every background save ([admin_forms.js](../web/static/admin_forms.js), and Update Values and row moves in [admin_configure.js](../web/static/admin_configure.js)).
+
+## Manage page at full width
+
+**Today:** admin pages use the whole window width, but the manage page's layout hasn't been adapted to it. On a very wide screen the windows and the email list stretch across the page, far from the Sort panel.
+
+**Needed:** adapt the manage page layout to the full window width, following the [design guidelines](#design-guidelines).
+
+## Editing order values directly
+
+**Today:** `row_order` numbers are shown but can't be edited; dragging is the only way to change them. Moves can leave rows with equal numbers, which an admin clears by dragging (see [Enrichment row order](#enrichment-row-order)).
+
+**To consider:** some form of "advanced" mode that lets an admin edit the ordering values directly.

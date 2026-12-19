@@ -179,7 +179,7 @@ def test_options_order_by_calendar_start(api, event, make_type, make_option):
     sooner = make_option(etype, {"When": (at(2), at(2, 12))})
     blank = make_option(etype)
     ids = [o["id"] for o in _type_in(_form(api).json, etype)["enrichments"]]
-    assert ids == [str(blank.id), str(sooner.id), str(later.id)]
+    assert ids == [str(sooner.id), str(later.id), str(blank.id)]
 
 
 # ---------------------------------------------------------------- changing visibility

@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 from sqlalchemy import select
 
@@ -19,6 +21,7 @@ from api.models import (
     Enrichment,
     EnrichmentFragmentType,
     EnrichmentType,
+    RowOrderEnrichment,
     TextEnrichment,
     VolunteerWindow,
     VolunteerWindowOffer,
@@ -196,8 +199,8 @@ def block(page, etype):
 
 
 def row_number(row, *rows):
-    """The row's number as the page shows it: rows are listed by id."""
-    return sorted(str(r.id) for r in rows).index(str(row.id)) + 1
+    """The row's number as the page shows it, given the rows in their order."""
+    return [r.id for r in rows].index(row.id) + 1
 
 
 def delete_row_button(page, row):
@@ -1147,3 +1150,208 @@ def test_untouched_time_survives_a_change_of_time_zone(admin, slots, db_ctx):
     db_ctx.expire_all()
     saved = db_ctx.scalar(select(CalendarEnrichment).filter_by(enrichment_id=early.id))
     assert (saved.start, saved.end) == (at(1, 13), at(1, 14))
+
+
+# ---------------------------------------------------------------- reordering rows
+
+
+@pytest.fixture
+def three(event, make_type, make_option):
+    etype = make_type(event, name="Roles", fields=(("Label", "text", False), ("Order", "row_order", True)))
+    return etype, [make_option(etype, {"Label": name}) for name in "abc"]
+
+
+def shown(page, etype):
+    """The row labels as typed in the table, top to bottom."""
+    return [i.get_attribute("value") for i in
+            block(page, etype).find_elements("css selector", 'tbody input[name^="t|"]')]
+
+
+def numbers(page, etype):
+    return [int(e.text) for e in block(page, etype).find_elements("css selector", ".row-order-value")]
+
+
+def saved(db_ctx, etype):
+    """Labels in the manual order."""
+    db_ctx.expire_all()
+    return db_ctx.scalars(
+        select(TextEnrichment.value)
+        .join(RowOrderEnrichment, TextEnrichment.enrichment_id == RowOrderEnrichment.enrichment_id)
+        .join(Enrichment, Enrichment.id == TextEnrichment.enrichment_id)
+        .filter(Enrichment.enrichment_type_id == etype.id)
+        .order_by(RowOrderEnrichment.value)).all()
+
+
+def handle(page, row):
+    return page.find(f'tr[data-row-id="{row.id}"] .drag-handle')
+
+
+def drag(page, row, onto, below=False):
+    """Drag a row's handle to just above (or below) the middle of another row."""
+    start, end = handle(page, row), handle(page, onto)
+    offset = end.rect["y"] - start.rect["y"] + (5 if below else -5)
+    ActionChains(page.driver).click_and_hold(start).move_by_offset(0, offset).release().perform()
+
+
+@pytest.mark.parametrize("moved, onto, below, expected", [
+    (2, 0, False, ["c", "a", "b"]),
+    (0, 2, True, ["b", "c", "a"]),
+    (0, 1, True, ["b", "a", "c"]),
+])
+def test_drag_reorders_and_saves(admin, three, db_ctx, moved, onto, below, expected):
+    etype, rows = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    drag(admin, rows[moved], rows[onto], below)
+    assert shown(admin, etype) == expected
+    admin.wait(lambda: saved(db_ctx, etype) == expected, "the move to be saved")
+    # The numbers shown are brought up to date.
+    admin.wait(lambda: numbers(admin, etype) == sorted(numbers(admin, etype)), "numbers in order")
+
+
+def test_arrow_keys_reorder_and_keep_focus_and_edits(admin, three, db_ctx):
+    etype, rows = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    admin.js("window.samePage = true")
+    retype(cell(admin, rows[0], field(etype, "Label")), "edited")
+    for count, expected in ((1, ["a", "c", "b"]), (2, ["c", "a", "b"])):
+        # Focus stays on the handle, ready for the next press.
+        admin.wait(lambda: handle(admin, rows[2]).is_enabled(), "the last move to finish")
+        handle(admin, rows[2]).send_keys(Keys.ARROW_UP)
+        admin.wait(lambda: saved(db_ctx, etype) == expected, f"move {count}")
+        admin.wait(lambda: admin.js("return document.activeElement === arguments[0]", handle(admin, rows[2])),
+                   "focus back on the handle")
+    assert shown(admin, etype) == ["c", "edited", "b"]
+    assert changes(admin, cell(admin, rows[0], field(etype, "Label"))) == (True, [removed("a"), added("edited")])
+    assert admin.js("return window.samePage")  # not loaded again
+
+
+def test_stale_move_shows_what_is_saved_and_keeps_edits(admin, three, db_ctx):
+    etype, rows = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    retype(cell(admin, rows[0], field(etype, "Label")), "edited")
+    # Someone else puts "c" first.
+    db_ctx.scalar(select(RowOrderEnrichment).filter_by(enrichment_id=rows[2].id)).value = 1
+    db_ctx.commit()
+    reloading(admin, lambda: drag(admin, rows[1], rows[0]))
+    admin.wait_for_text(".error-notice", "nothing was moved")
+    assert shown(admin, etype) == ["c", "edited", "b"]
+    assert saved(db_ctx, etype) == ["c", "a", "b"]
+
+
+def test_rows_drag_only_within_their_group(admin, event, make_type, make_option, db_ctx):
+    etype = make_type(event, name="Days", fields=(("Day", "text", False), ("Order", "row_order", True)))
+    rows = [make_option(etype, {"Day": d}) for d in ("mon", "mon", "tue")]
+    field(etype, "Day").sort_priority, field(etype, "Order").sort_priority = 1, 2
+    db_ctx.commit()
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    drag(admin, rows[2], rows[0])  # out of its group: stays put
+    assert shown(admin, etype) == ["mon", "mon", "tue"]
+    handle(admin, rows[2]).send_keys(Keys.ARROW_UP)
+    assert shown(admin, etype) == ["mon", "mon", "tue"]
+
+
+def add_order_buttons(page, etype):
+    return block(page, etype).find_elements("css selector", ".open-add-order")
+
+
+def priority(page, etype, name):
+    return block(page, etype).find_element("css selector", f'input[aria-label="Sort priority of {name}"]')
+
+
+def stored_field(db_ctx, etype, name):
+    db_ctx.expire_all()
+    return db_ctx.scalar(select(EnrichmentFragmentType).filter_by(enrichment_type_id=etype.id, name=name))
+
+
+def test_row_order_is_deleted_and_added_back(admin, three, db_ctx):
+    etype, rows = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    assert not add_order_buttons(admin, etype)  # it already has one
+
+    press(admin, etype, "th button.col-delete[aria-label='Delete column Order']")
+    assert "discards your manual order" in admin.find("#delete-dialog-message").text
+    reloading(admin, lambda: admin.click("#delete-dialog-cascade"))
+    assert stored_field(db_ctx, etype, "Order") is None
+    assert not block(admin, etype).find_elements("css selector", ".drag-handle")
+
+    add_order_buttons(admin, etype)[0].click()
+    assert not admin.find("#add-field-kind").is_displayed()
+    admin.fill("#add-field-name", "By hand")
+    reloading(admin, lambda: admin.find("#add-field-name").submit())
+    assert stored_field(db_ctx, etype, "By hand").sort_priority == 1
+    assert not add_order_buttons(admin, etype)
+    assert shown(admin, etype) == ["a", "b", "c"]
+
+
+def test_cancelling_the_order_delete_warning_keeps_it(admin, three, db_ctx):
+    etype, _ = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    press(admin, etype, "th button.col-delete[aria-label='Delete column Order']")
+    assert admin.find("#delete-dialog-title").text == "Remove drag-and-drop order?"
+    assert admin.find("#delete-dialog-cascade").text == "Remove it"
+    admin.click("#delete-dialog-cancel")
+    admin.wait(lambda: not admin.dialog_open("#delete-dialog"), "the dialog to close")
+    assert stored_field(db_ctx, etype, "Order") is not None
+    assert numbers(admin, etype) == [1_000_000, 2_000_000, 3_000_000]
+
+
+def test_move_with_no_response_puts_the_rows_back(admin, three, db_ctx):
+    etype, rows = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    admin.js("window.samePage = true")
+    retype(cell(admin, rows[0], field(etype, "Label")), "edited")
+    admin.js("window.fetch = () => Promise.reject(new TypeError('Failed to fetch'))")
+    drag(admin, rows[2], rows[0])
+    summary, _ = message_dialog(admin)
+    assert summary.startswith("The server didn't respond as expected, so the move may not have been saved.")
+    assert shown(admin, etype) == ["edited", "b", "c"]
+    assert admin.js("return window.samePage")  # not reloaded, so the edit is safe
+    assert handle(admin, rows[2]).is_enabled()
+    assert saved(db_ctx, etype) == ["a", "b", "c"]
+
+
+def test_row_order_is_not_offered_as_a_content_type(admin, three):
+    etype, _ = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    press(admin, etype, ".open-add-field")
+    assert [o.text for o in Select(admin.find("#add-field-kind")).options] == ["text", "calendar"]
+
+
+def test_priority_saves_on_enter_and_keeps_edits(admin, three, db_ctx):
+    etype, rows = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    retype(cell(admin, rows[0], field(etype, "Label")), "edited")
+    priority(admin, etype, "Label").clear()
+    reloading(admin, lambda: priority(admin, etype, "Label").send_keys("2", Keys.ENTER))
+    assert stored_field(db_ctx, etype, "Label").sort_priority == 2
+    assert changes(admin, cell(admin, rows[0], field(etype, "Label"))) == (True, [removed("a"), added("edited")])
+
+
+def test_bad_priority_is_shown_and_left_as_typed(admin, three, db_ctx):
+    etype, _ = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+    admin.js("window.samePage = true")
+    priority(admin, etype, "Label").clear()
+    priority(admin, etype, "Label").send_keys("-1", Keys.ENTER)
+    assert block(admin, etype).find_element("css selector", "th .priority-error").is_displayed()
+    assert priority(admin, etype, "Label").get_attribute("value") == "-1"
+    assert admin.js("return window.samePage")
+    assert stored_field(db_ctx, etype, "Label").sort_priority == 0
+
+
+def test_changing_the_order_priority_asks_first(admin, three, db_ctx):
+    etype, _ = three
+    admin.open(f"{CONFIGURE}?open={etype.id}")
+
+    def type_five():
+        priority(admin, etype, "Order").clear()
+        priority(admin, etype, "Order").send_keys("5", Keys.ENTER)
+        assert admin.dialog_open("#priority-dialog")
+
+    type_five()
+    admin.click("#priority-dialog-cancel")
+    admin.wait(lambda: priority(admin, etype, "Order").get_attribute("value") == "1", "the saved value back")
+    assert stored_field(db_ctx, etype, "Order").sort_priority == 1
+    type_five()
+    reloading(admin, lambda: admin.click("#priority-dialog-ok"))
+    assert stored_field(db_ctx, etype, "Order").sort_priority == 5

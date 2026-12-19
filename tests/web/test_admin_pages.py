@@ -283,6 +283,39 @@ def test_config_api_failures_on_a_post(signed_in, fake_api, status, expected):
     assert post(signed_in, f"{CONFIGURE}/enrichment-types/t1/rows").status_code == expected
 
 
+@pytest.mark.parametrize("form, sent", [
+    ({"previous_id": "r2", "next_id": "r3"}, {"previous_id": "r2", "next_id": "r3"}),
+    ({"previous_id": "", "next_id": "r3"}, {"previous_id": None, "next_id": "r3"}),  # to the top
+    ({"previous_id": "r2", "next_id": ""}, {"previous_id": "r2", "next_id": None}),  # to the bottom
+])
+def test_row_move_is_relayed(signed_in, fake_api, form, sent):
+    fake_api.on("PATCH", f"{API_CONFIG}/enrichments/r1", 200, {"values": {"r1": 5}})
+    resp = post(signed_in, f"{CONFIGURE}/enrichments/r1/move", background=True, **form)
+    assert resp.json == {"ok": True, "values": {"r1": 5}}
+    assert api_calls(fake_api, "PATCH") == [("PATCH", f"{API_CONFIG}/enrichments/r1", sent)]
+
+
+def test_refused_row_move_is_flashed_for_the_reload(signed_in, fake_api):
+    fake_api.on("PATCH", f"{API_CONFIG}/enrichments/r1", 409, {"error": "the rows changed"})
+    resp = post(signed_in, f"{CONFIGURE}/enrichments/r1/move", background=True)
+    assert (resp.status_code, resp.json) == (409, {"ok": False})
+    assert ("error", "The rows changed") in flashes(signed_in)
+
+
+def test_sort_priority_is_relayed_as_a_number(signed_in, fake_api):
+    fake_api.on("PATCH", f"{API_CONFIG}/fields/f1", 200, {"name": "Label"})
+    post(signed_in, f"{CONFIGURE}/fields/f1/priority", sort_priority=" 3 ", type_id="t1")
+    assert api_calls(fake_api, "PATCH") == [("PATCH", f"{API_CONFIG}/fields/f1", {"sort_priority": 3})]
+    assert ("message", "Updated the sort priority of Label.") in flashes(signed_in)
+
+
+@pytest.mark.parametrize("typed", ["", "-1", "1.5", "two", "\u00b2"])
+def test_bad_sort_priority_is_not_sent(signed_in, fake_api, typed):
+    post(signed_in, f"{CONFIGURE}/fields/f1/priority", sort_priority=typed)
+    assert api_calls(fake_api, "PATCH") == []
+    assert ("error", "Sort priority must be a whole number, 0 or more.") in flashes(signed_in)
+
+
 VALUES_FORM = {
     "t|r1|f1": "Gate",
     "c|r1|f2|start": "2026-11-01T09:00:00Z",

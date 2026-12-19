@@ -567,6 +567,20 @@ def set_field_hidden(org_name, event_name, field_id):
     return _back_to_config(org_name, event_name, f"type-{type_id}", type_id or None)
 
 
+@bp.post(C + "/fields/<field_id>/priority")
+def set_field_priority(org_name, event_name, field_id):
+    _config_action(org_name, event_name)
+    priority = request.form.get("sort_priority", "").strip()
+    if priority.isascii() and priority.isdigit():
+        status, body = _config_api("PATCH", org_name, event_name, f"/fields/{segment(field_id)}",
+                                   json={"sort_priority": int(priority)})
+        _report(status, body, f"Updated the sort priority of {body.get('name', 'the field')}.")
+    else:
+        flash("Sort priority must be a whole number, 0 or more.", "error")
+    type_id = request.form.get("type_id", "")
+    return _back_to_config(org_name, event_name, f"type-{type_id}", type_id or None)
+
+
 @bp.post(C + "/fields/<field_id>/delete")
 def delete_field(org_name, event_name, field_id):
     _config_action(org_name, event_name)
@@ -612,6 +626,22 @@ def update_values(org_name, event_name, type_id):
                        problems=body.get("problems", [])), status
     _report(status, body, "Saved the values.")
     return _back_to_config(org_name, event_name, f"type-{type_id}", type_id)
+
+
+@bp.post(C + "/enrichments/<enrichment_id>/move")
+def move_row(org_name, event_name, enrichment_id):
+    """Sent in the background by the page's script, which has already moved the
+    row. Blank previous_id or next_id means the top or the bottom."""
+    _config_action(org_name, event_name)
+    status, body = _config_api("PATCH", org_name, event_name, f"/enrichments/{segment(enrichment_id)}", json={
+        "previous_id": request.form.get("previous_id") or None,
+        "next_id": request.form.get("next_id") or None,
+    })
+    if status == 200:
+        return jsonify(ok=True, values=body["values"])
+    # The script loads the page again, which shows this.
+    flash(_error_text(body, "Couldn't move the row."), "error")
+    return jsonify(ok=False), status
 
 
 @bp.post(C + "/enrichments/<enrichment_id>/delete")

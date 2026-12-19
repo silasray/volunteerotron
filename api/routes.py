@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from . import ordering
 from .auth import issue_token, require_user, revoke_tokens
 from .errors import ApiError
 from .models import (
@@ -133,9 +134,7 @@ def _parse_ids(value, field):
 
 
 def _visible_fragment_types(enrichment_type):
-    return sorted(
-        (ft for ft in enrichment_type.fragment_types if not ft.hidden), key=lambda ft: ft.name
-    )
+    return ordering.column_order(ft for ft in enrichment_type.fragment_types if not ft.hidden)
 
 
 def _selectable_enrichment_types(event):
@@ -147,7 +146,7 @@ def _selectable_enrichment_types(event):
 
 
 def _enrichment_form(enrichment, visible_fragment_types):
-    names = {ft.id: ft.name for ft in visible_fragment_types}
+    names = {ft.id for ft in visible_fragment_types}
     fragments = [
         {"fragment_type_id": str(f.enrichment_fragment_type_id), "kind": "text", "value": f.value}
         for f in enrichment.text_fragments
@@ -161,18 +160,23 @@ def _enrichment_form(enrichment, visible_fragment_types):
         }
         for f in enrichment.calendar_fragments
         if f.enrichment_fragment_type_id in names
+    ] + [
+        {"fragment_type_id": str(f.enrichment_fragment_type_id), "kind": "row_order", "value": f.value}
+        for f in enrichment.row_order_fragments
+        if f.enrichment_fragment_type_id in names
     ]
-    fragments.sort(
-        key=lambda f: (names[uuid.UUID(f["fragment_type_id"])], f.get("value") or f["start"])
-    )
+    # In column order, as the configure page shows them.
+    column = {str(ft.id): i for i, ft in enumerate(visible_fragment_types)}
+    fragments.sort(key=lambda f: column[f["fragment_type_id"]])
     return {"id": str(enrichment.id), "fragments": fragments}
 
 
 def _enrichment_type_form(enrichment_type):
     visible = _visible_fragment_types(enrichment_type)
-    enrichments = [_enrichment_form(en, visible) for en in enrichment_type.enrichments]
-    # No ordering column exists yet, so order options by their visible values.
-    enrichments.sort(key=lambda en: [f.get("value") or f["start"] for f in en["fragments"]])
+    # Sorted here, so hidden values can order rows without being sent.
+    enrichments = [
+        _enrichment_form(s.row, visible) for s in ordering.sorted_rows(enrichment_type)
+    ]
     return {
         **enrichment_type.to_dict(),
         "fragment_types": [ft.to_dict() for ft in visible],

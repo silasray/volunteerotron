@@ -13,6 +13,7 @@ from datetime import datetime
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import func, select
 
+from . import ordering
 from .auth import require_user
 from .errors import ApiError
 from .models import (
@@ -23,6 +24,7 @@ from .models import (
     Event,
     ContentType,
     Organization,
+    RowOrderEnrichment,
     TextEnrichment,
     UserOrganization,
     VolunteerInteraction,
@@ -119,6 +121,9 @@ def _iso(dt):
 
 def _enrichment_values(enrichment, fields_by_id):
     values = {}
+    for frag in enrichment.row_order_fragments:
+        if frag.enrichment_fragment_type_id in fields_by_id:
+            values.setdefault(str(frag.enrichment_fragment_type_id), {"value": frag.value})
     for frag in enrichment.text_fragments:
         if frag.enrichment_fragment_type_id in fields_by_id:
             values.setdefault(str(frag.enrichment_fragment_type_id), {"value": frag.value})
@@ -154,20 +159,25 @@ def get_config(org, event_name):
 
     types = []
     for et in sorted(event.enrichment_types, key=lambda t: t.name.lower()):
-        fields = sorted(et.fragment_types, key=lambda f: f.name.lower())
+        fields = ordering.column_order(et.fragment_types)
         fields_by_id = {f.id: f for f in fields}
-        enrichments = sorted(et.enrichments, key=lambda e: str(e.id))
+        rows = ordering.sorted_rows(et)
+        groups = list(dict.fromkeys(s.group for s in rows))
+        enrichments = [s.row for s in rows]
         types.append({
             **et.to_dict(),
+            "reorderable": ordering.reorderable(et),
             "link_count": sum(link_counts.get(e.id, 0) for e in enrichments),
             "fields": [{**f.to_dict(), "value_count": _value_count(f)} for f in fields],
             "enrichments": [
                 {
                     "id": str(e.id),
                     "link_count": link_counts.get(e.id, 0),
-                    "values": _enrichment_values(e, fields_by_id),
+                    "values": _enrichment_values(s.row, fields_by_id),
+                    # Rows can be dragged among those with the same group.
+                    "group": groups.index(s.group),
                 }
-                for e in enrichments
+                for e, s in zip(enrichments, rows)
             ],
         })
 
@@ -268,6 +278,7 @@ def add_enrichment_type(org, event_name):
     interaction = _enum(VolunteerInteraction, data.get("volunteer_interaction"), "volunteer interaction")
     et = EnrichmentType(event=event, name=name, volunteer_interaction=interaction)
     db.session.add(et)
+    db.session.add(_new_order_field(et, "Order"))
     db.session.commit()
     return jsonify(et.to_dict()), 201
 
@@ -303,7 +314,9 @@ def update_enrichment_type(org, event_name, type_id):
 def _delete_enrichment_rows(enrichment):
     for link in list(enrichment.offer_enrichments):
         db.session.delete(link)
-    for frag in list(enrichment.text_fragments) + list(enrichment.calendar_fragments):
+    fragments = (enrichment.text_fragments, enrichment.calendar_fragments,
+                 enrichment.row_order_fragments)
+    for frag in [f for kind in fragments for f in kind]:
         db.session.delete(frag)
     db.session.flush()
     db.session.delete(enrichment)
@@ -313,6 +326,8 @@ def _delete_enrichment_rows(enrichment):
 @require_user
 def delete_enrichment_type(org, event_name, type_id):
     event = _event_for_admin(org, event_name)
+    et = _one(EnrichmentType, type_id, event, "enrichment type")
+    ordering.lock_type(et.id)  # not while a row is being added or moved
     et = _one(EnrichmentType, type_id, event, "enrichment type")
     links = sum(len(e.offer_enrichments) for e in et.enrichments)
     if links and not _body().get("cascade"):
@@ -339,16 +354,38 @@ def add_field(org, event_name, type_id):
     data = _body()
     name = _text(data, "name", "name")
     kind = _enum(ContentType, data.get("content_type"), "content type")
+    ordering.lock_type(et.id)
     if any(f.name.lower() == name.lower() for f in et.fragment_types):
         raise ApiError(f"this enrichment type already has a field named {name!r}", 409)
-    field = EnrichmentFragmentType(enrichment_type=et, name=name, content_type=kind)
-    db.session.add(field)
+    if kind is ContentType.ROW_ORDER:
+        if ordering.order_field(et) is not None:
+            raise ApiError("this enrichment type already has a row_order field", 409)
+        # Numbered as the rows are sorted without it, so none of them move.
+        rows = [s.row for s in ordering.sorted_rows(et)]
+        field = _new_order_field(et, name)
+        db.session.add(field)
+        ordering.number_rows(field, rows)
+    else:
+        field = EnrichmentFragmentType(enrichment_type=et, name=name, content_type=kind)
+        db.session.add(field)
     db.session.commit()
     return jsonify(field.to_dict()), 201
 
 
+def _new_order_field(enrichment_type, name):
+    """Hidden, and sorted by first, until the admin says otherwise."""
+    return EnrichmentFragmentType(
+        enrichment_type=enrichment_type, name=name, content_type=ContentType.ROW_ORDER,
+        hidden=True, sort_priority=1,
+    )
+
+
 def _field_fragments(field):
-    model = TextEnrichment if field.content_type is ContentType.TEXT else CalendarEnrichment
+    model = {
+        ContentType.TEXT: TextEnrichment,
+        ContentType.CALENDAR: CalendarEnrichment,
+        ContentType.ROW_ORDER: RowOrderEnrichment,
+    }[field.content_type]
     return db.session.scalars(select(model).filter_by(enrichment_fragment_type_id=field.id)).all()
 
 
@@ -362,10 +399,17 @@ def _value_count(field):
 def update_field(org, event_name, field_id):
     event = _event_for_admin(org, event_name)
     field = _one(EnrichmentFragmentType, field_id, event, "field")
-    hidden = _body().get("hidden")
-    if not isinstance(hidden, bool):
-        raise ApiError("hidden must be true or false")
-    field.hidden = hidden
+    data = _body()
+    if "sort_priority" in data:
+        priority = data["sort_priority"]
+        if type(priority) is not int or not 0 <= priority <= ordering.MAX_NUMBER:
+            raise ApiError("sort priority must be a whole number, 0 or more")
+        field.sort_priority = priority
+    if "hidden" in data or "sort_priority" not in data:
+        hidden = data.get("hidden")
+        if not isinstance(hidden, bool):
+            raise ApiError("hidden must be true or false")
+        field.hidden = hidden
     db.session.commit()
     return jsonify(field.to_dict())
 
@@ -379,6 +423,8 @@ def delete_field(org, event_name, field_id):
     row has a value here, the request must say {"cascade": true}.
     """
     event = _event_for_admin(org, event_name)
+    field = _one(EnrichmentFragmentType, field_id, event, "field")
+    ordering.lock_type(field.enrichment_type_id)  # not while a row is being numbered
     field = _one(EnrichmentFragmentType, field_id, event, "field")
     fragments = _field_fragments(field)
     rows = len({f.enrichment_id for f in fragments})
@@ -400,10 +446,42 @@ def delete_field(org, event_name, field_id):
 def add_enrichment(org, event_name, type_id):
     event = _event_for_admin(org, event_name)
     et = _one(EnrichmentType, type_id, event, "enrichment type")
+    ordering.lock_type(et.id)
     enrichment = Enrichment(enrichment_type=et)
     db.session.add(enrichment)
+    db.session.flush()
+    ordering.append(et, enrichment)
     db.session.commit()
     return jsonify({"id": str(enrichment.id)}), 201
+
+
+@bp.patch("/<org>/<event_name>/enrichments/<uuid:enrichment_id>")
+@require_user
+def move_enrichment(org, event_name, enrichment_id):
+    """Drag a row to a new place in its type's manual order.
+
+    Body: {"previous_id": id or null, "next_id": id or null}, the rows it
+    should come between, among those it can be dragged among (see
+    ordering.move). Answers 409 if they are no longer next to each other, or a
+    row named here no longer exists. Returns every row's number.
+    """
+    event = _event_for_admin(org, event_name)
+    data = _body()
+    if not {"previous_id", "next_id"} <= data.keys():
+        raise ApiError("previous_id and next_id are required (null for the top or bottom)")
+    previous_id, next_id = (
+        None if data[key] is None else _uuid(data[key]) for key in ("previous_id", "next_id")
+    )
+    if db.session.get(Enrichment, enrichment_id) is None:
+        raise ApiError(ordering.STALE, 409)
+    enrichment = _one(Enrichment, enrichment_id, event, "enrichment")
+    type_id = enrichment.enrichment_type_id
+    ordering.lock_type(type_id)
+    et = _one(EnrichmentType, type_id, event, "enrichment type")
+    ordering.move(et, enrichment_id, previous_id, next_id)
+    db.session.commit()
+    numbers = _field_fragments(ordering.order_field(et))
+    return jsonify(values={str(n.enrichment_id): n.value for n in numbers})
 
 
 @bp.put("/<org>/<event_name>/enrichment-types/<uuid:type_id>/values")
@@ -439,6 +517,8 @@ def update_values(org, event_name, type_id):
                                  "message": "this field no longer exists (reload the page)"})
                 continue
             try:
+                if field.content_type is ContentType.ROW_ORDER:
+                    raise ApiError("row order is changed by dragging, not typed")
                 if field.content_type is ContentType.TEXT:
                     _set_text(enrichment, field, value)
                 else:
@@ -500,6 +580,10 @@ def _set_calendar(enrichment, field, value):
 @require_user
 def delete_enrichment(org, event_name, enrichment_id):
     event = _event_for_admin(org, event_name)
+    enrichment = _one(Enrichment, enrichment_id, event, "enrichment")
+    # Not while the type's rows are being moved. This one may have been deleted
+    # while waiting.
+    ordering.lock_type(enrichment.enrichment_type_id)
     enrichment = _one(Enrichment, enrichment_id, event, "enrichment")
     data = _body()
     links = list(enrichment.offer_enrichments)
