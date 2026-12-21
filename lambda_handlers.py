@@ -3,10 +3,14 @@
 web_handler  - behind API Gateway (HTTP API, payload v2); serves every page.
 api_handler  - invoked directly by the web function with
                {"internal_request": {...}}, never through API Gateway, so the
-               API has no public endpoint. Also runs admin commands:
+               API has no public endpoint.
+admin_handler - runs admin commands, invoked by an operator with AWS access:
                  {"command": "bootstrap-db", "master_password": ...}   (once, first)
                  {"command": "migrate"}
                  {"command": "create-user", "name": ..., "password": ..., "superuser": false}
+
+The two are separate functions because AWS permissions apply to a whole
+function: the web function may invoke only the first, so it can't run commands.
 """
 import json
 
@@ -40,9 +44,13 @@ def web_handler(event, context):
 def api_handler(event, context):
     if "internal_request" in event:
         return _internal_request(event["internal_request"])
+    raise ValueError("unsupported event: expected 'internal_request'")
+
+
+def admin_handler(event, context):
     if "command" in event:
         return _command(event)
-    raise ValueError("unsupported event: expected 'internal_request' or 'command'")
+    raise ValueError("unsupported event: expected 'command'")
 
 
 def _internal_request(req):

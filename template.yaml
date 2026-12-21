@@ -2,8 +2,9 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
   Volunteer Scheduler. Web Lambda behind an API Gateway HTTP API; API Lambda in
-  a private VPC next to RDS Postgres, invoked only by the web Lambda. No NAT
-  gateway: nothing in the VPC needs internet access.
+  a private VPC next to RDS Postgres, invoked only by the web Lambda; admin
+  Lambda beside it for operator commands. No NAT gateway: nothing in the VPC
+  needs internet access.
 
 Parameters:
   # No secret parameters: the app keys are generated in Secrets Manager, RDS
@@ -168,7 +169,6 @@ Resources:
           # No password: DB_IAM_AUTH makes each connection use an IAM token.
           DATABASE_URL: !Sub "postgresql+psycopg://scheduler_app@${Database.Endpoint.Address}:${Database.Endpoint.Port}/scheduler?sslmode=require"
           DB_IAM_AUTH: "1"
-          DB_MASTER_USER: !Ref DbMasterUsername   # for bootstrap-db only
           # Resolved by CloudFormation at deploy time from the generated secret.
           API_SECRET_KEY: !Sub "{{resolve:secretsmanager:${ApiSecretKeySecret}}}"
           APP_KEYS_VERSION: !Ref AppKeysVersion
@@ -178,6 +178,31 @@ Resources:
           # Safe here: only WebFunction can invoke this function, so clients
           # can't forge the header.
           TRUSTED_CLIENT_IP_HEADER: X-Client-IP
+
+  # Admin commands get their own function: whoever may invoke a function may
+  # send it any payload. Only operators invoke this one; nothing in this stack
+  # is given permission to.
+  AdminFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Admin commands (bootstrap-db, migrate, create-user)
+      Handler: lambda_handlers.admin_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: rds-db:connect
+              Resource: !Sub "arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Database.DbiResourceId}/scheduler_app"
+      VpcConfig:
+        # The same network access as ApiFunction: the database and nothing else.
+        SecurityGroupIds: [!Ref ApiFunctionSecurityGroup]
+        SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+      Environment:
+        Variables:
+          DATABASE_URL: !Sub "postgresql+psycopg://scheduler_app@${Database.Endpoint.Address}:${Database.Endpoint.Port}/scheduler?sslmode=require"
+          DB_IAM_AUTH: "1"
+          DB_MASTER_USER: !Ref DbMasterUsername   # for bootstrap-db only
+          AUTO_CREATE_TABLES: "0"       # schema comes from migrations
+          DB_POOL_SIZE: "1"
 
   WebFunction:
     Type: AWS::Serverless::Function
@@ -191,8 +216,12 @@ Resources:
           API_FUNCTION_NAME: !Ref ApiFunction
           SESSION_COOKIE_SECURE: "1"
       Policies:
-        - LambdaInvokePolicy:
-            FunctionName: !Ref ApiFunction
+        # The exact function. SAM's LambdaInvokePolicy would also allow any
+        # function whose name begins with this one's.
+        - Statement:
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt ApiFunction.Arn
       Events:
         Root:
           Type: HttpApi
@@ -302,9 +331,9 @@ Outputs:
     Condition: HasDomain
     Description: The stack's hosted zone for DomainName
     Value: !Ref SubdomainZone
-  ApiFunctionName:
+  AdminFunctionName:
     Description: For admin commands, e.g. aws lambda invoke --function-name <this> ...
-    Value: !Ref ApiFunction
+    Value: !Ref AdminFunction
   DatabaseMasterSecretArn:
     Description: Secrets Manager secret RDS keeps the master password in (for bootstrap-db)
     Value: !GetAtt Database.MasterUserSecret.SecretArn

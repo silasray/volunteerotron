@@ -127,8 +127,8 @@ def test_first_deploy_end_to_end(pg_server, bootstrapped, tokens, monkeypatch):
     app = iam_app(url)
     monkeypatch.setattr(lambda_handlers, "_apps", {"api": app})
     try:
-        assert lambda_handlers.api_handler({"command": "migrate"}, None)["ok"] is True
-        created = lambda_handlers.api_handler(
+        assert lambda_handlers.admin_handler({"command": "migrate"}, None)["ok"] is True
+        created = lambda_handlers.admin_handler(
             {"command": "create-user", "name": "root", "password": PASSWORD, "superuser": True}, None)
         assert created == {"ok": True, "output": "created user 'root' (superuser)"}
         login = lambda_handlers.api_handler({"internal_request": {

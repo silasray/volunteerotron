@@ -59,14 +59,14 @@ def test_template_is_at_head(api_app):
 
 
 def test_migrate_command_leaves_app_loggers_enabled(api_app, monkeypatch):
-    # The API Lambda that ran "migrate" stays warm and serves requests; its
-    # loggers must still work afterwards.
+    # The Lambda that ran "migrate" stays warm; its loggers must still work
+    # afterwards.
     import lambda_handlers
 
     loggers = [api_app.logger, logging.getLogger("flask_limiter")]  # exist before, as when warm
     monkeypatch.setattr(lambda_handlers, "_apps", {"api": api_app})
     migrate(api_app, "-1", down=True)
-    assert lambda_handlers.api_handler({"command": "migrate"}, None)["ok"] is True
+    assert lambda_handlers.admin_handler({"command": "migrate"}, None)["ok"] is True
     assert [lg.disabled for lg in loggers] == [False, False]
 
 

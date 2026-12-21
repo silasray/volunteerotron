@@ -1,7 +1,8 @@
 """The AWS Lambda entry points in lambda_handlers.py.
 
 api_handler takes {"internal_request": {...}} from the web function and
-returns {"status", "body"}, or runs an admin command ({"command": ...}).
+returns {"status", "body"}. admin_handler runs an operator's admin command
+({"command": ...}); neither accepts the other's events.
 web_handler serves API Gateway (HTTP API, payload v2) events through apig-wsgi.
 The apps are the test apps; nothing here touches AWS.
 """
@@ -73,14 +74,29 @@ def test_unsupported_event_is_refused(handlers):
         handlers.api_handler({"rawPath": "/api/health"}, None)
 
 
+@pytest.mark.parametrize("command", ["bootstrap-db", "migrate", "create-user"])
+def test_api_function_refuses_admin_commands(handlers, db_ctx, command):
+    # The web function may invoke this one, so it must not run commands.
+    event = {"command": command, "name": "intruder", "password": PASSWORD, "superuser": True,
+             "master_password": "m4ster"}
+    with pytest.raises(ValueError, match="unsupported event"):
+        handlers.api_handler(event, None)
+    assert users(db_ctx) == {}
+
+
+def test_admin_function_serves_no_requests(handlers):
+    with pytest.raises(ValueError, match="unsupported event"):
+        handlers.admin_handler({"internal_request": {"method": "GET", "path": "/api/health"}}, None)
+
+
 # ---------------------------------------------------------------- commands
 
 
 def test_create_user_command(handlers, db_ctx):
-    result = handlers.api_handler({"command": "create-user", "name": "root", "password": PASSWORD,
+    result = handlers.admin_handler({"command": "create-user", "name": "root", "password": PASSWORD,
                                    "superuser": True}, None)
     assert result == {"ok": True, "output": "created user 'root' (superuser)"}
-    plain = handlers.api_handler({"command": "create-user", "name": "alice", "password": PASSWORD}, None)
+    plain = handlers.admin_handler({"command": "create-user", "name": "alice", "password": PASSWORD}, None)
     assert plain == {"ok": True, "output": "created user 'alice'"}
     assert users(db_ctx) == {"root": True, "alice": False}
 
@@ -91,7 +107,7 @@ def test_create_user_command(handlers, db_ctx):
 ])
 def test_create_user_command_failures(handlers, make_user, db_ctx, name, password, message):
     make_user("alice")
-    result = handlers.api_handler({"command": "create-user", "name": name, "password": password}, None)
+    result = handlers.admin_handler({"command": "create-user", "name": name, "password": password}, None)
     assert result["ok"] is False
     assert message in result["output"]
     assert password not in result["output"]
@@ -105,7 +121,7 @@ def test_migrate_command_upgrades_in_the_app_context(handlers, monkeypatch, api_
 
     calls = []
     monkeypatch.setattr(flask_migrate, "upgrade", lambda: calls.append(current_app._get_current_object()))
-    result = handlers.api_handler({"command": "migrate"}, None)
+    result = handlers.admin_handler({"command": "migrate"}, None)
     assert result == {"ok": True, "output": "database upgraded to the latest migration"}
     assert calls == [api_app]
 
@@ -117,7 +133,7 @@ def test_bootstrap_command_runs_without_building_the_app(monkeypatch):
     monkeypatch.setattr(lambda_handlers, "_apps", {})
     seen = []
     monkeypatch.setattr(db_bootstrap, "bootstrap", lambda pw: seen.append(pw) or "created role scheduler_app")
-    result = lambda_handlers.api_handler({"command": "bootstrap-db", "master_password": "m4ster"}, None)
+    result = lambda_handlers.admin_handler({"command": "bootstrap-db", "master_password": "m4ster"}, None)
     assert result == {"ok": True, "output": "created role scheduler_app"}
     assert seen == ["m4ster"]
     assert lambda_handlers._apps == {}
@@ -125,7 +141,7 @@ def test_bootstrap_command_runs_without_building_the_app(monkeypatch):
 
 def test_unknown_command_is_refused(handlers):
     with pytest.raises(ValueError, match="unknown command 'drop-everything'"):
-        handlers.api_handler({"command": "drop-everything"}, None)
+        handlers.admin_handler({"command": "drop-everything"}, None)
 
 
 # ---------------------------------------------------------------- app caching

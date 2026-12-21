@@ -11,8 +11,8 @@ config = context.config
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically. Existing loggers stay enabled: the
-# "migrate" Lambda command runs in a warm API instance that keeps serving
-# requests, and the default would silence the app's own loggers there.
+# "migrate" Lambda command runs in an instance that stays warm and may run more
+# commands, and the default would silence the app's own loggers there.
 fileConfig(config.config_file_name, disable_existing_loggers=False)
 logger = logging.getLogger('alembic.env')
 

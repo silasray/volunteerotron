@@ -4,15 +4,16 @@ Design notes for known issues, planned work and design decisions.
 
 | Item | Status |
 |---|---|
-| [Admin commands reachable from the web function](#admin-commands-reachable-from-the-web-function) | Open. High priority. |
+| [Admin commands reachable from the web function](#admin-commands-reachable-from-the-web-function) | Implemented (2026-12-21). Not deployed: see [one-time steps](#one-time-steps-at-the-next-deployment). |
 | [Enrichment row order](#enrichment-row-order) | Implemented (2026-12-19). Postgres tests passed (2026-12-19). |
 | [Options with no visible values](#options-with-no-visible-values) | Design decision. Current behavior, no change planned. |
 | [Switching to single-choice](#switching-to-single-choice) | TODO (expected-failure test). |
 | [Single-choice limit](#single-choice-limit) | TODO (expected-failure test). Can happen today. |
 | [Saving from a stale signup page](#saving-from-a-stale-signup-page) | TODO (expected-failure test). |
 | [Concurrent signup saves](#concurrent-signup-saves) | TODO (expected-failure test). |
-| [Emailed signup links](#emailed-signup-links) | Designed (2026-12-21). Not implemented. |
+| [Emailed signup links](#emailed-signup-links) | Designed (2026-12-21). Not implemented. [Deployment checklist](#deployment-checklist). |
 | [Later email features](#later-email-features) | Recorded (2026-12-21). Not scheduled. |
+| [Monitoring](#monitoring) | Separate initiative. Not designed or scheduled. |
 | [Volunteer authentication](#volunteer-authentication) | Designed (2026-12-21) as [emailed signup links](#emailed-signup-links). |
 | [Overwrites from two signup tabs](#overwrites-from-two-signup-tabs) | Deferred (2026-12-17) until email and calendar event support. |
 | [Overwrites from two configure pages](#overwrites-from-two-configure-pages) | Open. Not scheduled. |
@@ -31,15 +32,46 @@ Design notes for known issues, planned work and design decisions.
 
 ## Admin commands reachable from the web function
 
-**Priority: high.** Independent of the email work.
+**Priority: high.** Independent of the email work. Implemented 2026-12-21, not yet deployed.
 
-**Today:** one function, `ApiFunction`, handles both the web app's requests and the admin commands `bootstrap-db`, `migrate` and `create-user` (`api_handler` in [lambda_handlers.py](../lambda_handlers.py)). The web function may invoke it ([template.yaml](../template.yaml)), and AWS permissions apply to a whole function, not to a kind of payload. The web code only sends requests, but someone who compromised the web function could run `create-user` and make themselves a superuser.
+**Before:** one function, `ApiFunction`, handled both the web app's requests and the admin commands `bootstrap-db`, `migrate` and `create-user`. The web function could invoke it, and AWS permissions apply to a whole function, not to a kind of payload. The web code only sent requests, but someone who compromised the web function could have run `create-user` and made themselves a superuser.
 
-**Needed:** move the commands to a second function, built from the same code package, that the web function can't invoke. `ApiFunction` then handles requests only. No default credentials are needed: the first superuser is still created with `create-user`, by someone with AWS access.
-
-**Also to update:** the commands in the [README](../README.md) and the output naming the function to invoke, and the tests of the Lambda handlers.
+**Now:** the commands run in `AdminFunction` (`admin_handler` in [lambda_handlers.py](../lambda_handlers.py)), built from the same code package, which nothing in the stack may invoke. `ApiFunction` handles requests only. The web function's permission names `ApiFunction` exactly, as SAM's `LambdaInvokePolicy` also allows any function whose name begins with that one ([template.yaml](../template.yaml)). No default credentials are needed: the first superuser is still created with `create-user`, by someone with AWS access.
 
 **Email:** [emailed signup links](#emailed-signup-links) adds mail commands, which return volunteers' links. They go on a third function, not this one, so the mailer can't run `create-user`.
+
+### One-time steps at the next deployment
+
+For the stack that already exists. Delete this list once they're done, and update the status above.
+
+- [ ] Build and deploy as in [Updating](../README.md#updating), but **don't run its `migrate` command yet.** No parameters change.
+- [ ] Note the `AdminFunctionName` output. It replaces `ApiFunctionName`, so change any saved command or script that uses the old name.
+- [ ] **Before running `migrate`,** send `migrate` and `create-user` to the **API** function, as a compromised web function could. Each result should show `FunctionError`, and `out.json` should say `unsupported event`. If either succeeds, stop: the split isn't in effect.
+
+  ```powershell
+  $api = aws cloudformation describe-stack-resource --stack-name <StackName> --logical-resource-id ApiFunction --query StackResourceDetail.PhysicalResourceId --output text
+  '{"command": "migrate"}' | Set-Content -Encoding ascii migrate.json
+  aws lambda invoke --function-name $api --cli-binary-format raw-in-base64-out --payload file://migrate.json out.json; type out.json
+  '{"command": "create-user", "name": "split-check", "password": "not-a-real-account-1234"}' | Set-Content -Encoding ascii check.json
+  aws lambda invoke --function-name $api --cli-binary-format raw-in-base64-out --payload file://check.json out.json; type out.json; del check.json
+  ```
+
+- [ ] Check that the web function has no permission to invoke the admin function. Its role can't be borrowed to try it, so ask AWS's policy simulator. The first result should be `implicitDeny`, and the second, which shows the check itself works, `allowed`:
+
+  ```powershell
+  $role = aws cloudformation describe-stack-resource --stack-name <StackName> --logical-resource-id WebFunctionRole --query StackResourceDetail.PhysicalResourceId --output text
+  $roleArn = aws iam get-role --role-name $role --query Role.Arn --output text
+  foreach ($name in "<AdminFunctionName>", $api) {
+      $arn = aws lambda get-function-configuration --function-name $name --query FunctionArn --output text
+      aws iam simulate-principal-policy --policy-source-arn $roleArn --action-names lambda:InvokeFunction --resource-arns $arn --query "EvaluationResults[0].EvalDecision" --output text
+  }
+  ```
+
+- [ ] Run `migrate` on the **admin** function. It's safe if there is nothing to apply.
+- [ ] Sign in to the site and open an admin page, to check that the web function can still invoke the API.
+- [ ] Check the user list for accounts or superusers you don't recognize, since the old setup would have let a compromised web function create them.
+
+`bootstrap-db` and `create-user` don't need to be run again: the database role and users are kept.
 
 ## Enrichment row order
 
@@ -393,7 +425,6 @@ All in [template.yaml](../template.yaml), in the stack's region:
 | `MailerFunction` | Outside the VPC. Handler in [lambda_handlers.py](../lambda_handlers.py), so the build script needs no change. It builds no Flask app. Timeout 60 seconds. |
 | Schedule on the mailer | A SAM `Schedule` event, `rate(5 minutes)` |
 | `LinkSecretKeySecret` | Generated like the other app keys. Retained if the stack is deleted, as losing it breaks every link. About $0.40 a month. |
-| Alarms | See [Monitoring](#monitoring) |
 
 The private network gets no new route, endpoint or NAT gateway.
 
@@ -401,9 +432,9 @@ The private network gets no new route, endpoint or NAT gateway.
 
 | Function | May | Policy |
 |---|---|---|
-| Web | Invoke the mailer (new) | `LambdaInvokePolicy` on `MailerFunction` |
+| Web | Invoke the mailer (new) | `lambda:InvokeFunction` on `MailerFunction`'s ARN |
 | Web | Invoke the API (existing) | Unchanged |
-| Mailer | Invoke the mail queue, to claim and report | `LambdaInvokePolicy` on `MailQueueFunction` |
+| Mailer | Invoke the mail queue, to claim and report | `lambda:InvokeFunction` on `MailQueueFunction`'s ARN |
 | Mailer | Send mail | `ses:SendEmail` on the `silas.nyc` identity, with a condition that `ses:FromAddress` is the sender address |
 | API | Nothing new | It neither sends nor invokes |
 | Mail queue | Connect to the database | As `ApiFunction` |
@@ -455,30 +486,116 @@ The stack doesn't write to this zone. The Google MX records don't change.
 | `google._domainkey.silas.nyc` | TXT | From the Google Admin console |
 | `_dmarc.silas.nyc` | TXT | `v=DMARC1; p=none; rua=mailto:<address for reports>` |
 
-The last three cover existing Google mail: no SPF or DMARC record was found on 2026-12-21, nor a DKIM key under Google's default name. If anything else sends as `silas.nyc`, add it to SPF. Keep DMARC at `p=none` until reports show all real mail passing.
+The last three cover existing Google mail, which already delivers through the MX records: no SPF or DMARC record was found on 2026-12-21, nor a DKIM key under Google's default name. If anything else sends as `silas.nyc`, add it to SPF. Keep DMARC at `p=none` until reports show all real mail passing.
 
 #### Google Workspace
 
 - Create `volunteers@silas.nyc` as a group, or an alias of one mailbox.
 - A group must **accept mail from people outside the organization**, or volunteers' replies bounce. Check its spam moderation, and limit who can read the archive.
-- Turn on DKIM for the domain in the Admin console.
-
-#### Monitoring
-
-- Alarms on SES `Reputation.BounceRate` and `Reputation.ComplaintRate`, set below the levels at which AWS reviews an account. Check the current levels when setting them.
-- Alarms on mailer errors, and on messages that reach the attempt limit or stay unsent.
-- Each alarm emails an administrator.
-
-#### Deploy order
-
-1. Workspace group and Google DKIM, SPF and DMARC.
-2. SES identity, MAIL FROM and their DNS records. Wait for SES to show them verified.
-3. Request production access, and wait for it.
-4. Build, `sam deploy --guided`, then `migrate`.
-5. If `SiteUrl` is needed, set it and deploy again.
-6. Sign up with a real address and check the message and a reply.
+- Turn on DKIM for the domain in the Admin console, if it isn't already.
 
 The [README](../README.md) needs these steps, the new settings and how local mail works.
+
+### Deployment checklist
+
+For the first deployment of email v1. The details are in [Setup](#setup) above. Delete this checklist once it's done, and update the status at the top.
+
+#### Before deploying
+
+Start the first two groups early: DNS changes take time to spread, and AWS has to approve production access.
+
+A change isn't done until its **Verify** step passes. Rough upper limits on the waits, which aren't guarantees:
+
+| Change | Can take up to |
+|---|---|
+| New or changed DNS records | 48 hours, though Route 53 is usually minutes |
+| SES noticing DKIM and MAIL FROM records | 72 hours |
+| SES production access | About a day for a reply, longer if AWS asks questions |
+| Google DKIM and group settings | 48 hours |
+
+Google Workspace (already receiving mail for `silas.nyc`, so the MX records stay as they are):
+
+- [ ] Create the `volunteers@silas.nyc` group or alias, if it doesn't exist.
+- [ ] For a group, allow mail from outside the organization, and limit who can read the archive. An alias of your own mailbox needs neither.
+  - **Verify:** a message from an outside address arrives, not held for moderation.
+- [ ] Check the Admin console for whether DKIM is already authenticating `silas.nyc`. If it isn't, generate the key, publish its record, then select **Start authentication**. Publishing the record alone doesn't turn signing on.
+  - **Verify:** the original of a message sent from Workspace to an outside Gmail address shows DKIM `PASS` for `silas.nyc`.
+- [ ] Add the SPF record. There was none on 2026-12-21. Include anything else that sends as `silas.nyc`.
+  - **Verify:** that same original shows SPF `PASS`.
+- [ ] Add the DMARC record with `p=none`, with an address for reports. There was none on 2026-12-21.
+  - **Verify:** the original shows DMARC `PASS`, and a first report arrives within a few days.
+
+SES, in the stack's region:
+
+- [ ] Verify the `silas.nyc` identity and publish the three DKIM records.
+- [ ] Set the `mail.silas.nyc` MAIL FROM domain and publish its MX and TXT records.
+  - **Verify:** `VerifiedForSendingStatus` is true, and both `DkimAttributes.Status` and `MailFromAttributes.MailFromDomainStatus` are `SUCCESS`:
+
+    ```powershell
+    aws sesv2 get-email-identity --email-identity silas.nyc --region <region>
+    ```
+
+- [ ] Turn on the account-level suppression list, and leave feedback forwarding on.
+  - **Verify:** `SuppressedReasons` from the next command lists `BOUNCE` and `COMPLAINT`, and `FeedbackForwardingStatus` from the previous one is true.
+- [ ] Request production access.
+  - **Verify:** `ProductionAccessEnabled` is true, `EnforcementStatus` is `HEALTHY`, and `SendQuota` is enough:
+
+    ```powershell
+    aws sesv2 get-account --region <region>
+    ```
+
+- [ ] Send a test message through SES before any code depends on it, to an outside mailbox:
+
+  ```powershell
+  aws sesv2 send-email --from-email-address volunteers@silas.nyc --destination ToAddresses=<you> --content "Simple={Subject={Data=Test},Body={Text={Data=Test}}}" --region <region>
+  ```
+
+  - **Verify:** it arrives outside spam, its original shows SPF, DKIM and DMARC `PASS`, and a reply reaches the group.
+- [ ] Send one to `bounce@simulator.amazonses.com` the same way.
+  - **Verify:** the bounce notice arrives at `volunteers@silas.nyc`.
+
+To see whether a DNS record is publicly visible yet, ask an outside resolver:
+
+```powershell
+Resolve-DnsName silas.nyc -Type TXT -Server 8.8.8.8                   # SPF
+Resolve-DnsName _dmarc.silas.nyc -Type TXT -Server 8.8.8.8
+Resolve-DnsName google._domainkey.silas.nyc -Type TXT -Server 8.8.8.8
+Resolve-DnsName mail.silas.nyc -Type MX -Server 8.8.8.8
+Resolve-DnsName mail.silas.nyc -Type TXT -Server 8.8.8.8
+Resolve-DnsName <token>._domainkey.silas.nyc -Type CNAME -Server 8.8.8.8   # each of the three
+```
+
+The release:
+
+- [ ] The [admin command split](#admin-commands-reachable-from-the-web-function) is deployed and its steps are done.
+- [ ] The whole test suite passes.
+- [ ] The release has passed the checks on the [test stack](#deployed-test-stack).
+- [ ] The README is updated.
+- [ ] Check whether the site's domain is live. If not, the deploy needs the `SiteUrl` parameter.
+- [ ] Take a database snapshot, as the release includes a migration.
+
+#### Deploying
+
+- [ ] Build, then `sam deploy --guided`, keeping the saved answers.
+- [ ] Run `migrate` on the admin function straight away. Signups can fail until it finishes.
+- [ ] If `SiteUrl` is needed, set it from the `ExecuteApiUrl` output and deploy again.
+
+#### After deploying
+
+- [ ] Check that the mailer's schedule is running.
+  - **Verify:** its CloudWatch log shows a run every five minutes, without errors.
+- [ ] Recheck `aws sesv2 get-account` a few days later, to see that `EnforcementStatus` is still `HEALTHY`.
+- [ ] Set the Reply-To on each event that needs its own.
+- [ ] Sign up with a real address. Check that the email arrives, outside the spam folder.
+- [ ] In the message's original headers, check that SPF, DKIM and DMARC all pass.
+- [ ] Open the link, change the signup and save.
+- [ ] Reply to the email and check that it arrives at the Reply-To address.
+- [ ] Request a link for that address and check that it arrives.
+- [ ] On the manage page, check that "Email verified" shows the time, and try the filter.
+- [ ] Check that the old address, `/<organization>/<event_name>/volunteer/offer?email=...` on the site, no longer returns a signup.
+- [ ] Check that no messages are left unsent.
+- [ ] Tell existing volunteers that the Load button is gone and how to request their link.
+- [ ] After a few weeks of DMARC reports showing real mail passing, decide whether to tighten `p=none`.
 
 ### Rollout
 
@@ -514,7 +631,7 @@ Outside Lambda, with `file` or `capture`, the API runs the loop itself after com
 Two rules keep mail from leaving, or being lost, by accident:
 
 - **The default can't send.** Real sending needs `ses`, set explicitly.
-- **In Lambda, nothing is delivered by default.** The API only queues, whatever `MAIL_TRANSPORT` says. A mailer without `ses` fails without claiming anything, so messages wait and the alarm fires.
+- **In Lambda, nothing is delivered by default.** The API only queues, whatever `MAIL_TRANSPORT` says. A mailer without `ses` fails without claiming anything, so messages wait in the outbox.
 
 #### Automated tests
 
@@ -594,6 +711,12 @@ Recorded 2026-12-21. Not designed or scheduled.
 - **Link revocation.** An admin cuts off a volunteer's link and a new one is issued.
 - **Admin email:** password recovery and credential management.
 - **Calendar invites** and updates, and volunteers' responses.
+
+## Monitoring
+
+Recorded 2026-12-21. A separate initiative, not part of email v1. Not designed or scheduled.
+
+**Today:** nothing tells anyone when something goes wrong. Email v1 won't either: if mail stops going out, it shows only in the logs, the outbox, or a volunteer's complaint.
 
 ## Volunteer authentication
 
