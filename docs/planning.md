@@ -4,13 +4,16 @@ Design notes for known issues, planned work and design decisions.
 
 | Item | Status |
 |---|---|
+| [Admin commands reachable from the web function](#admin-commands-reachable-from-the-web-function) | Open. High priority. |
 | [Enrichment row order](#enrichment-row-order) | Implemented (2026-12-19). Postgres tests passed (2026-12-19). |
 | [Options with no visible values](#options-with-no-visible-values) | Design decision. Current behavior, no change planned. |
 | [Switching to single-choice](#switching-to-single-choice) | TODO (expected-failure test). |
 | [Single-choice limit](#single-choice-limit) | TODO (expected-failure test). Can happen today. |
 | [Saving from a stale signup page](#saving-from-a-stale-signup-page) | TODO (expected-failure test). |
 | [Concurrent signup saves](#concurrent-signup-saves) | TODO (expected-failure test). |
-| [Volunteer authentication](#volunteer-authentication) | Deferred (2026-12-17) until email and calendar event support. |
+| [Emailed signup links](#emailed-signup-links) | Designed (2026-12-21). Not implemented. |
+| [Later email features](#later-email-features) | Recorded (2026-12-21). Not scheduled. |
+| [Volunteer authentication](#volunteer-authentication) | Designed (2026-12-21) as [emailed signup links](#emailed-signup-links). |
 | [Overwrites from two signup tabs](#overwrites-from-two-signup-tabs) | Deferred (2026-12-17) until email and calendar event support. |
 | [Overwrites from two configure pages](#overwrites-from-two-configure-pages) | Open. Not scheduled. |
 | [Password changes and existing sessions](#password-changes-and-existing-sessions) | Open. Not scheduled. |
@@ -25,6 +28,18 @@ Design notes for known issues, planned work and design decisions.
 - **The signup page should be comfortable on mobile.**
 - **The admin pages are designed for desktop browsers first.** Nothing may be blocked on mobile, but admin behaviors don't need to be optimized for it.
 - **A layout may not fit the window, but it must never make a feature inaccessible.**
+
+## Admin commands reachable from the web function
+
+**Priority: high.** Independent of the email work.
+
+**Today:** one function, `ApiFunction`, handles both the web app's requests and the admin commands `bootstrap-db`, `migrate` and `create-user` (`api_handler` in [lambda_handlers.py](../lambda_handlers.py)). The web function may invoke it ([template.yaml](../template.yaml)), and AWS permissions apply to a whole function, not to a kind of payload. The web code only sends requests, but someone who compromised the web function could run `create-user` and make themselves a superuser.
+
+**Needed:** move the commands to a second function, built from the same code package, that the web function can't invoke. `ApiFunction` then handles requests only. No default credentials are needed: the first superuser is still created with `create-user`, by someone with AWS access.
+
+**Also to update:** the commands in the [README](../README.md) and the output naming the function to invoke, and the tests of the Lambda handlers.
+
+**Email:** [emailed signup links](#emailed-signup-links) adds mail commands, which return volunteers' links. They go on a third function, not this one, so the mailer can't run `create-user`.
 
 ## Enrichment row order
 
@@ -202,13 +217,391 @@ The rule is stated at the top of [test_fragment_visibility.py](../tests/api/test
 
 **Test:** `test_two_saves_adding_the_same_window` in [test_pg_concurrency.py](../tests/postgres/test_pg_concurrency.py).
 
+## Emailed signup links
+
+Designed 2026-12-21. Not implemented. This is phase 1 of email support.
+
+### Scope
+
+In phase 1, a volunteer is emailed a private link to their signup, and the link replaces loading a signup by typing an email address. Replies go to people; the app receives no mail. Each event can set its own Reply-To address.
+
+Later phases, which phase 1 should leave room for:
+
+- Admin email: password recovery and credential management.
+- Calendar invites and updates to volunteers, and their responses back to the app.
+- Configurable email for events and organizations (see [Later email features](#later-email-features)).
+
+### Users
+
+- **Admin users** have login credentials. They have no email address today.
+- **Volunteers** have no credentials. Their only way back to a signup is the link sent to their email.
+
+### Volunteer flows
+
+| Case | Behavior |
+|---|---|
+| New address for the event | Save the signup and email its link. The page stays on the signup and can keep saving it. |
+| Address already signed up for the event | Save nothing and send nothing. The page says the address is already signed up and offers to email its link. |
+| Lost link | The volunteer asks for the link by entering their address. It's emailed if a signup exists. |
+| Opening a link | The page loads that signup. Saving updates it. The address can't be changed. |
+
+- **Only two things send email in v1:** creating a signup, and asking for its link. Saving changes sends nothing.
+- A signup attempt reveals whether an address is already signed up. Hiding that isn't possible while a new volunteer can keep editing on the page. Probing is rate limited, and trying an address that isn't signed up creates a signup and emails its owner.
+- A link request answers the same whether or not a signup exists, so it can't be used to probe silently.
+- The confirmation shows the address entered, so a typo can be noticed.
+- A new signup is saved before its address is verified, so someone can sign up an address they don't own. The owner gets the email and can uncheck everything from the link. Deleting the signup is a [later feature](#later-email-features).
+- The Load button and the merge-and-review step on Submit go away ([volunteer.js](../web/static/volunteer.js)).
+
+### Links
+
+- A link is the event's volunteer page with a token in the URL fragment (`#...`). Fragments aren't sent to the server, so tokens stay out of access logs. The page sends the token in a request header.
+- The token is the signup's id, its link version and an HMAC of both, keyed with a new generated secret, `LINK_SECRET_KEY`, which the web app doesn't have.
+- No token is stored, and the app can recreate a signup's link at any time.
+- Links don't expire. There is no reliable "end of event", since an admin can add a window at any time.
+- There is no revocation in v1. The link version is there so it can be added without breaking links.
+- The key is separate from `API_SECRET_KEY` because replacing it breaks every link.
+- Opening a link changes nothing except marking the signup verified (see [Soft verification](#soft-verification)).
+
+### Editing after signup
+
+- Creating a signup returns a **session token** to the page, not the link. It saves the same signup and expires after two hours. It also carries its expiry and is signed for a separate purpose, so it can't pass as a link.
+- The page keeps it in memory only. After a reload, the volunteer uses the emailed link.
+- When a save is refused because the session expired, the page keeps what's on screen, says nothing since the last save was stored, and offers to email the link.
+- The link isn't returned because whoever typed the address may not own it. They would keep access for good, instead of for two hours.
+- While the page is on a signup, the address can't be changed.
+- A **Clear form** button empties the form and unlocks the address, to start another signup. It drops the page's token, including one from a link, which it also removes from the URL. The saved signup doesn't change. If there are unsaved changes, it asks first.
+- A note by the email field says: "Already signed up? Use the link in your email to view or change your signup." The offer to email the link stays available for anyone who can't find it.
+
+### Page states and transitions
+
+| State | How the volunteer gets there | Email field | Saves with |
+|---|---|---|---|
+| **Blank** | Opening or reloading the page without a link, or Clear form | Editable | Nothing yet: Submit creates a signup |
+| **Taken** | Submit for an address already signed up | Editable | Nothing |
+| **Session** | Submit created a signup | Locked | Session token |
+| **Expired** | A save in Session was refused after two hours | Locked | Nothing |
+| **Linked** | Opening the emailed link | Locked | Link token |
+| **Bad link** | Opening a link that's altered or for another event | Editable | Nothing yet, as in Blank |
+
+"Email me my link" is available in every state. It uses the address in the field and answers the same whether or not a signup exists.
+
+| From | Action or event | Result | To |
+|---|---|---|---|
+| Blank | Submit, new address | Saved. Link emailed. "Check your email", showing the address. | Session |
+| Blank | Submit, address already signed up | Nothing saved or sent. The page says so and that these choices weren't saved. Entries stay. | Taken |
+| Blank | Submit refused: invalid input, a choice no longer offered, rate limit, or server unreachable | Error. Entries stay. | Blank |
+| Blank | Submit saved but the response was lost, then Submit again | "Already signed up". The link was still emailed. | Taken |
+| Blank | Email me my link | The same answer for any valid address | Blank |
+| Blank | Reload, or back and forward | The browser may restore typed values. Nothing was saved. | Blank |
+| Taken | Change the address and Submit | As Submit from Blank | Session or Taken |
+| Taken | Email me my link | Link emailed. Following it loads the saved signup, not the entries on this page. | Taken |
+| Session | Save | Saved. No email. | Session |
+| Session or Linked | Save refused for another reason, such as a choice no longer offered | Error. Entries stay. | Unchanged |
+| Session | Wait past two hours | Nothing visible until the next save | Session |
+| Session | Save after two hours | The expiry message above. Entries stay. | Expired |
+| Session | Reload, or close the tab | The session is lost. Saved data is safe, unsaved changes are lost. The restored address gives "already signed up" on Submit. | Blank |
+| Session | Leave the page, then come back with the back button | Either the page is as it was, or it reloads | Session or Blank |
+| Session | Clear form | Asks first if there are unsaved changes | Blank |
+| Session | Open the emailed link in another tab | Two tabs on one signup. The last save wins. | Session, plus Linked |
+| Any | Put a link in this tab's address bar | Only the fragment changes, so the browser doesn't reload. The page must watch for this (`hashchange`) and load the link, asking first if there are unsaved changes. | Linked or Bad link |
+| Session | Mistyped the address | No email arrives. To fix: uncheck everything and save, then Clear form and sign up again. | Blank |
+| Expired | Save again | The same message | Expired |
+| Expired | Email me my link, then follow it | Loads the saved signup. The old tab still shows the unsaved entries. | Linked, in the new tab |
+| Expired | Reload or Clear form | Entries are dropped, after asking on Clear | Blank |
+| Linked | Page load | The saved signup replaces anything the browser restored. Marked verified the first time. | Linked |
+| Linked | Save | Saved. No email. | Linked |
+| Linked | Reload | Loads the saved signup again. Unsaved changes are lost. | Linked |
+| Linked | Clear form | Removes the token from the page and the URL | Blank |
+| Linked | Open the same link in another tab | Two tabs on one signup. The last save wins. | Linked |
+| Linked | Load fails: server unreachable | Error asking to reload. Submit is disabled, so an empty form can't overwrite the signup. | Linked |
+| Bad link | Page load | "That link doesn't work", offering to email a new one. The fragment is removed. | Bad link |
+| Bad link | Submit | As Submit from Blank | Session or Taken |
+
+In every state:
+
+- Controls are locked while a request is in progress, as today, so a double click can't submit twice.
+- A failed mailer trigger doesn't change what the page shows. The schedule sends the message later.
+- Leaving or reloading with unsaved changes gives no warning, as today.
+
+### Soft verification
+
+Opening the emailed link shows that the address received it. Nothing waits on this: an unverified signup works like any other. It exists so that admins have a way to sort out spam signups.
+
+- A signup is marked verified, with the time, the first time it's loaded with its link. A session token doesn't count. Marking it doesn't change `updated_on`, which tracks only what the volunteer provides.
+- The manage page shows it through a new provider in [enrichment_providers.py](../api/enrichment_providers.py): a column, "Email verified", for every event, holding the verification time.
+- That needs a new column kind, `timestamp`, beside `boolean`, `text` and `number`. It isn't a stored field's content type. The provider sends an ISO 8601 time, or null if unverified.
+- **Display:** the manage page's template draws column values as they arrive ([admin_manage.html](../web/templates/admin_manage.html)), so [admin_manage.js](../web/static/admin_manage.js) must reformat these in the browser's zone. Unverified shows "–", like other empty values.
+- **Filter:** "On or after" or "Before", with a date. No date means any. An unverified signup counts as earlier than every date, so "On or after" an early date gives the verified ones and "Before" it gives the unverified ones. It takes two controls, where each filter today has one.
+- **Sort:** verified rows can be moved to the top or bottom, as true booleans can. The Sort panel's empty message, which mentions only yes/no columns, needs rewording.
+- v1 doesn't remove signups. A real volunteer who never opened the link looks the same as spam.
+- The migration marks existing signups verified, so they aren't mistaken for spam.
+- It isn't proof: a mail scanner that runs the page's script would also verify a signup.
+- Filtering doesn't undo the mail already sent. Spam with made-up addresses causes bounces, which can get SES sending paused. The per-IP rate limit is the only guard against that in v1.
+
+### API
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /<organization>/<event_name>/offers` | Create a signup and return it with a session token. Answer 409 if the address is already signed up. |
+| `GET` and `PUT /<organization>/<event_name>/offer` | Read and save the signup named by a link or session token. |
+| `POST /<organization>/<event_name>/link-requests` | Queue the link for an address. |
+| The configure page's admin endpoints | Read and set the event's Reply-To. |
+
+- The web app relays the three signup endpoints, as it relays signups today.
+- **Remove `GET` and `PUT .../offers/<email>`** and their web relays. Security doesn't improve while they exist. About 20 test files call them and need updating, including some expected-failure tests for other items.
+- `POST` endpoints are rate limited per address and per client IP.
+- Emails contain no text typed into the form, such as the name, so the form can't be used to send someone else's message.
+
+### Sending
+
+Through Amazon SES. The API Lambda has no route to the internet, so it queues mail and another function sends it.
+
+1. In the same transaction as the signup, the API adds a row to a new outbox table.
+2. The web Lambda then invokes a new mailer Lambda, outside the VPC, without waiting for it. A schedule, every few minutes, also invokes it to retry anything unsent.
+3. The mailer invokes a new mail queue function, in the private network, to claim pending messages. It renders them, with their links.
+4. The mailer sends each one through SES and reports the result back.
+
+- Claiming and reporting are commands on the mail queue function, which only the mailer may invoke. The web app can't reach them, and the mailer can't reach the API function or the admin commands.
+- A claim lapses if no result is reported. A message can then be sent twice, which is harmless.
+- Attempts are limited, and the last error is kept on the row.
+- An outbox row records its kind, recipient, From name and address, Reply-To and, for now, the signup it's about. It never holds the token.
+- In Lambda the API only queues mail. Outside Lambda there is no mailer. See [Testing approach](#testing-approach).
+
+### Sender
+
+- **From** is one address from configuration for every event: `volunteers@silas.nyc`.
+- **Reply-To** is the event's address if it has one, and otherwise the same default.
+- Replies usually quote the original, including the volunteer's link, so whoever reads them can change that signup. Keep the default group or mailbox private.
+
+### Event Reply-To
+
+- A new optional field on the event, set on the configure page by an organization admin, like the event's other settings. Clearing it restores the default.
+- It must be a single plain address: no display name, list or line breaks.
+- It isn't verified in v1. A typo sends volunteers' replies, and their links, to the wrong place, so the page shows the address in use.
+- Volunteers see it in their mail, but the public volunteer form data doesn't include it.
+- A queued message keeps the Reply-To it was created with.
+
+### Setup
+
+#### AWS resources
+
+All in [template.yaml](../template.yaml), in the stack's region:
+
+| Resource | Details |
+|---|---|
+| `MailQueueFunction` | In the private network, set up to reach the database as `ApiFunction` is. Takes only the claim and report commands. Same code package. |
+| `MailerFunction` | Outside the VPC. Handler in [lambda_handlers.py](../lambda_handlers.py), so the build script needs no change. It builds no Flask app. Timeout 60 seconds. |
+| Schedule on the mailer | A SAM `Schedule` event, `rate(5 minutes)` |
+| `LinkSecretKeySecret` | Generated like the other app keys. Retained if the stack is deleted, as losing it breaks every link. About $0.40 a month. |
+| Alarms | See [Monitoring](#monitoring) |
+
+The private network gets no new route, endpoint or NAT gateway.
+
+#### Permissions
+
+| Function | May | Policy |
+|---|---|---|
+| Web | Invoke the mailer (new) | `LambdaInvokePolicy` on `MailerFunction` |
+| Web | Invoke the API (existing) | Unchanged |
+| Mailer | Invoke the mail queue, to claim and report | `LambdaInvokePolicy` on `MailQueueFunction` |
+| Mailer | Send mail | `ses:SendEmail` on the `silas.nyc` identity, with a condition that `ses:FromAddress` is the sender address |
+| API | Nothing new | It neither sends nor invokes |
+| Mail queue | Connect to the database | As `ApiFunction` |
+
+On the test stack, also limit recipients with `ForAllValues:StringLike` on `ses:Recipients`. In the SES sandbox, the policy may also have to cover the recipients' verified identities.
+
+#### Settings
+
+| Setting | API | Mail queue | Web | Mailer |
+|---|---|---|---|---|
+| Database settings | Already set | Yes | | |
+| `LINK_SECRET_KEY`, from the secret, resolved at deploy | Yes | Yes | | |
+| `SITE_URL`, for building links | | Yes | | |
+| `MAIL_FROM`, the sender and default Reply-To | Yes | | | |
+| `MAILER_FUNCTION_NAME` | | | Yes | |
+| `MAIL_QUEUE_FUNCTION_NAME` | | | | Yes |
+| `MAIL_TRANSPORT=ses` | | | | Yes |
+| `MAIL_ALLOWED_RECIPIENTS`, test stack only | | | | Yes |
+
+The API records the From address and Reply-To on each queued message. The mail queue function adds the link when it renders.
+
+- **`SITE_URL`:** `https://<DomainName>/` once `DelegationComplete` is true. Before then, or without a domain, a new `SiteUrl` parameter filled from the `ExecuteApiUrl` output. Referring to the HTTP API from this function would risk a circular dependency.
+- **Locally,** `LINK_SECRET_KEY`, `SITE_URL` and `MAIL_FROM` have development defaults, as `API_SECRET_KEY` does. In Lambda, a missing one is an error.
+- **The web function invokes the mailer asynchronously,** and logs a failure without failing the request.
+- **Batches:** a claim takes a few messages at a time, and lapses after longer than the mailer's timeout. Concurrent mailers are safe, so no reserved concurrency is needed.
+- **Logs** never include links or tokens.
+
+#### SES
+
+1. Verify the `silas.nyc` domain identity with Easy DKIM. This gives three CNAME records.
+2. Set a custom MAIL FROM domain, `mail.silas.nyc`, so SPF also aligns for DMARC.
+3. Turn on the account-level suppression list for bounces and complaints.
+4. Leave email feedback forwarding on, so bounce notices reach the sender address.
+5. Leave click and open tracking off, as click tracking rewrites links.
+6. Request production access, as transactional mail. Describe the signup flow and how bounces and complaints are handled. Until it's granted, SES sends only to verified addresses.
+
+Identities, DKIM records and production access are per region.
+
+#### DNS, by hand in the `silas.nyc` zone
+
+The stack doesn't write to this zone. The Google MX records don't change.
+
+| Name | Type | Value |
+|---|---|---|
+| Three `<token>._domainkey.silas.nyc` | CNAME | From SES |
+| `mail.silas.nyc` | MX | `10 feedback-smtp.<region>.amazonses.com` |
+| `mail.silas.nyc` | TXT | `v=spf1 include:amazonses.com ~all` |
+| `silas.nyc` | TXT | `v=spf1 include:_spf.google.com ~all` |
+| `google._domainkey.silas.nyc` | TXT | From the Google Admin console |
+| `_dmarc.silas.nyc` | TXT | `v=DMARC1; p=none; rua=mailto:<address for reports>` |
+
+The last three cover existing Google mail: no SPF or DMARC record was found on 2026-12-21, nor a DKIM key under Google's default name. If anything else sends as `silas.nyc`, add it to SPF. Keep DMARC at `p=none` until reports show all real mail passing.
+
+#### Google Workspace
+
+- Create `volunteers@silas.nyc` as a group, or an alias of one mailbox.
+- A group must **accept mail from people outside the organization**, or volunteers' replies bounce. Check its spam moderation, and limit who can read the archive.
+- Turn on DKIM for the domain in the Admin console.
+
+#### Monitoring
+
+- Alarms on SES `Reputation.BounceRate` and `Reputation.ComplaintRate`, set below the levels at which AWS reviews an account. Check the current levels when setting them.
+- Alarms on mailer errors, and on messages that reach the attempt limit or stay unsent.
+- Each alarm emails an administrator.
+
+#### Deploy order
+
+1. Workspace group and Google DKIM, SPF and DMARC.
+2. SES identity, MAIL FROM and their DNS records. Wait for SES to show them verified.
+3. Request production access, and wait for it.
+4. Build, `sam deploy --guided`, then `migrate`.
+5. If `SiteUrl` is needed, set it and deploy again.
+6. Sign up with a real address and check the message and a reply.
+
+The [README](../README.md) needs these steps, the new settings and how local mail works.
+
+### Rollout
+
+- A migration adds the link version and verification time to signups, the Reply-To address to events, and the outbox table.
+- Existing signups get a link through a link request.
+
+### Testing approach
+
+Only the production stack should be able to email real people. Everywhere else, the integration points are replaced as follows.
+
+#### Integration points
+
+| Integration point | Local development | Automated tests | Deployed test stack |
+|---|---|---|---|
+| Sending through SES | Files in `instance/outbox/` | In-memory capture, or a stubbed SES client | Real SES, restricted recipients |
+| Web invoking the mailer | Not used | Fake Lambda client | Real |
+| Mailer claiming and reporting | Not used | Fake Lambda client calling the mail queue handler | Real |
+| Mailer schedule | Not used | The test calls the handler | Real |
+| Bounces and complaints | Not simulated | Stubbed SES errors | SES mailbox simulator |
+
+#### Delivery methods
+
+The claim, send and report loop is one piece of code with a replaceable delivery method:
+
+| `MAIL_TRANSPORT` | Behavior |
+|---|---|
+| `file` (default) | Writes each message as an `.eml` file, so its link can be opened |
+| `capture` | Keeps messages in memory for a test to read |
+| `ses` | Sends through SES. Set only by [template.yaml](../template.yaml). |
+
+Outside Lambda, with `file` or `capture`, the API runs the loop itself after committing, so local development and most tests need neither AWS nor a second process.
+
+Two rules keep mail from leaving, or being lost, by accident:
+
+- **The default can't send.** Real sending needs `ses`, set explicitly.
+- **In Lambda, nothing is delivered by default.** The API only queues, whatever `MAIL_TRANSPORT` says. A mailer without `ses` fails without claiming anything, so messages wait and the alarm fires.
+
+#### Automated tests
+
+These extend the layout in [conftest.py](../tests/conftest.py), and none of them reaches AWS.
+
+| Tests | What is replaced | What they cover |
+|---|---|---|
+| `unit/` | Nothing | Tokens, and message rendering |
+| `api/` | Delivery is `capture` | Volunteer flows, which actions send mail, sender headers, outbox states, rate limits |
+| `api/`, mailer | A botocore `Stubber` in place of SES | The exact SES request, errors, throttling, retries. A stubbed request that doesn't match SES's API fails. |
+| `web/` | `fake_api`, and a fake Lambda client | The mailer trigger, including that a failed trigger doesn't fail the signup |
+| `integration/` | The Lambda client, as in [test_lambda_transport.py](../tests/integration/test_lambda_transport.py) | The deployed path: signup, trigger, claim, send, report |
+| `browser/` | Delivery is `capture` | Sign up, keep editing, clear the form, then open the emailed link and change the signup |
+| `postgres/` | Delivery is `capture` | The migration, and concurrent claims |
+
+- Add the new mail settings to the variables [conftest.py](../tests/conftest.py) clears, so a developer's shell can't turn on real sending.
+- Add `boto3` to `requirements-dev.txt` for the stubs. Lambda provides it when deployed.
+- Test addresses use `example.com`.
+- Claim lapses are tested by passing in the time, not by waiting.
+
+#### Deployed test stack
+
+Mocks can't show that IAM permissions, the Lambda invocations, the VPC boundary, DNS records and real mail clients work. A second stack covers those, checked by hand before a release that changes mail.
+
+- **Recipients are restricted.** The mailer's IAM policy limits who it may send to, using SES's recipient condition key, to our test addresses and the mailbox simulator. The app checks the same list, so a refused message is recorded clearly.
+- **As a further safeguard,** the stack can go in a region where the account is still in the SES sandbox, which sends only to verified addresses. It needs its own verified identity and DKIM records.
+- **Simulator addresses** (`success@`, `bounce@`, `complaint@` and `suppressionlist@simulator.amazonses.com`) exercise outcomes without affecting our sending reputation.
+- **Real mail:** send to Gmail and Outlook test mailboxes. Check that the link survives, the message passes DKIM and DMARC, and a reply reaches the group.
+- **Data:** never a copy of production data.
+
+It adds the cost of a second database, so delete it when not in use.
+
+#### Later phases
+
+Calendar invites use the same delivery methods, with tests reading the attached `.ics`. Incoming responses can be tested by handing saved sample messages from several mail clients to the receiving function.
+
+### Tests
+
+- Each volunteer flow, and identical link request responses whether or not a signup exists.
+- Saving, by link or session token, sends no mail.
+- Tokens: altered, expired session, and used on another event.
+- The by-email endpoints are gone.
+- The page transitions above, in `browser/`, including expiry, a link put in an open tab, and a failed load.
+- In Lambda, the API never delivers, and a mailer without `ses` claims nothing.
+- Verification: set by a link and not by a session token, `updated_on` unchanged, and existing signups marked by the migration.
+- The "Email verified" provider, and the `timestamp` kind on the manage page: display, both comparisons with unverified signups, and ordering.
+- Reply-To: the event's address, the default when unset, invalid input, who may set it, and its absence from the public form data.
+- Rate limits.
+- Outbox: retries, lapsed claims and the attempt limit.
+- Simultaneous new signups for one address.
+
+### Decided for v1
+
+- **What the email says:** the event's name and the link, telling the volunteer to follow it to review their signup status for times and details. Listing times would need a time zone for each event, and calendar invites will remove that need.
+- **No email for later edits.** Only a new signup and a link request send mail.
+- **[Overwrites from two signup tabs](#overwrites-from-two-signup-tabs) stays deferred.** Links don't fix it, and opening the emailed link while the signup page is still open makes two tabs.
+
+### Alternatives considered
+
+| Option | Why not |
+|---|---|
+| Gmail API or Workspace SMTP | A stored Google credential or password, and neither can send as users on other domains |
+| Own mail server | Port 25 approval, IP reputation and upkeep |
+| VPC endpoint or NAT gateway, so the API sends | A monthly charge |
+| Random token stored as a hash | The existing link couldn't be emailed again |
+| Require verification before signup | An extra step before a volunteer can sign up. [Soft verification](#soft-verification) is the middle ground. |
+
+## Later email features
+
+Recorded 2026-12-21. Not designed or scheduled.
+
+- **More email configuration.** v1 has a Reply-To per event. Later: the From name and address per event, and settings for organizations. The closest setting wins: event, then organization, then the default, `volunteers@silas.nyc`.
+- **Templated email from the manage page.** Replace the email list form at the bottom of the page with a templated email form, using the existing filters to build the recipient list.
+- **Removing unverified signups.** Organization admins pick from the event's unverified signups, including those with no window chosen, which the manage page doesn't list.
+- **Volunteers deleting a signup.** Withdraw and delete the whole signup from the link. Privacy laws in some places may require a way to have personal data deleted.
+- **Sending for a signed-in user.** Mail about an event can take replies at an admin's own address, often on another domain. From stays on our domain and their address goes in Reply-To. It must be verified, and they must belong to the event's organization.
+- **Link revocation.** An admin cuts off a volunteer's link and a new one is issued.
+- **Admin email:** password recovery and credential management.
+- **Calendar invites** and updates, and volunteers' responses.
+
 ## Volunteer authentication
 
 **Today:** a volunteer is identified only by the email in the URL. Anyone who knows it can read or replace that volunteer's signup through `get_offer` and `save_offer` in [api/routes.py](../api/routes.py). The signup page's review step before overwriting an existing signup guards against accidents and is not access control.
 
-**Why deferred:** proper email and calendar event support will in effect change the authentication model completely, so work on the current one would be wasted.
+**Why it waited:** proper email and calendar event support in effect changes the authentication model completely, so work on the current one would have been wasted.
 
-**When picked up:** design it as part of the email work.
+**Design:** [Emailed signup links](#emailed-signup-links).
 
 ## Overwrites from two signup tabs
 
