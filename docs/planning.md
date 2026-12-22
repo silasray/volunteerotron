@@ -4,8 +4,8 @@ Design notes for known issues, planned work and design decisions.
 
 | Item | Status |
 |---|---|
-| [Admin commands reachable from the web function](#admin-commands-reachable-from-the-web-function) | Implemented (2026-12-21). Not deployed: see [one-time steps](#one-time-steps-at-the-next-deployment). |
-| [Enrichment row order](#enrichment-row-order) | Implemented (2026-12-19). Postgres tests passed (2026-12-19). |
+| [Admin commands reachable from the web function](#admin-commands-reachable-from-the-web-function) | Implemented and deployed (2026-12-21). [Deployment steps](#deploying-the-admin-command-split-2026-12-21). |
+| [Enrichment row order](#enrichment-row-order) | Implemented (2026-12-19). Postgres tests passed (2026-12-19). Deployed (2026-12-21). |
 | [Options with no visible values](#options-with-no-visible-values) | Design decision. Current behavior, no change planned. |
 | [Switching to single-choice](#switching-to-single-choice) | TODO (expected-failure test). |
 | [Single-choice limit](#single-choice-limit) | TODO (expected-failure test). Can happen today. |
@@ -32,46 +32,13 @@ Design notes for known issues, planned work and design decisions.
 
 ## Admin commands reachable from the web function
 
-**Priority: high.** Independent of the email work. Implemented 2026-12-21, not yet deployed.
+**Priority: high.** Independent of the email work. Implemented and deployed 2026-12-21.
 
 **Before:** one function, `ApiFunction`, handled both the web app's requests and the admin commands `bootstrap-db`, `migrate` and `create-user`. The web function could invoke it, and AWS permissions apply to a whole function, not to a kind of payload. The web code only sent requests, but someone who compromised the web function could have run `create-user` and made themselves a superuser.
 
 **Now:** the commands run in `AdminFunction` (`admin_handler` in [lambda_handlers.py](../lambda_handlers.py)), built from the same code package, which nothing in the stack may invoke. `ApiFunction` handles requests only. The web function's permission names `ApiFunction` exactly, as SAM's `LambdaInvokePolicy` also allows any function whose name begins with that one ([template.yaml](../template.yaml)). No default credentials are needed: the first superuser is still created with `create-user`, by someone with AWS access.
 
 **Email:** [emailed signup links](#emailed-signup-links) adds mail commands, which return volunteers' links. They go on a third function, not this one, so the mailer can't run `create-user`.
-
-### One-time steps at the next deployment
-
-For the stack that already exists. Delete this list once they're done, and update the status above.
-
-- [ ] Build and deploy as in [Updating](../README.md#updating), but **don't run its `migrate` command yet.** No parameters change.
-- [ ] Note the `AdminFunctionName` output. It replaces `ApiFunctionName`, so change any saved command or script that uses the old name.
-- [ ] **Before running `migrate`,** send `migrate` and `create-user` to the **API** function, as a compromised web function could. Each result should show `FunctionError`, and `out.json` should say `unsupported event`. If either succeeds, stop: the split isn't in effect.
-
-  ```powershell
-  $api = aws cloudformation describe-stack-resource --stack-name <StackName> --logical-resource-id ApiFunction --query StackResourceDetail.PhysicalResourceId --output text
-  '{"command": "migrate"}' | Set-Content -Encoding ascii migrate.json
-  aws lambda invoke --function-name $api --cli-binary-format raw-in-base64-out --payload file://migrate.json out.json; type out.json
-  '{"command": "create-user", "name": "split-check", "password": "not-a-real-account-1234"}' | Set-Content -Encoding ascii check.json
-  aws lambda invoke --function-name $api --cli-binary-format raw-in-base64-out --payload file://check.json out.json; type out.json; del check.json
-  ```
-
-- [ ] Check that the web function has no permission to invoke the admin function. Its role can't be borrowed to try it, so ask AWS's policy simulator. The first result should be `implicitDeny`, and the second, which shows the check itself works, `allowed`:
-
-  ```powershell
-  $role = aws cloudformation describe-stack-resource --stack-name <StackName> --logical-resource-id WebFunctionRole --query StackResourceDetail.PhysicalResourceId --output text
-  $roleArn = aws iam get-role --role-name $role --query Role.Arn --output text
-  foreach ($name in "<AdminFunctionName>", $api) {
-      $arn = aws lambda get-function-configuration --function-name $name --query FunctionArn --output text
-      aws iam simulate-principal-policy --policy-source-arn $roleArn --action-names lambda:InvokeFunction --resource-arns $arn --query "EvaluationResults[0].EvalDecision" --output text
-  }
-  ```
-
-- [ ] Run `migrate` on the **admin** function. It's safe if there is nothing to apply.
-- [ ] Sign in to the site and open an admin page, to check that the web function can still invoke the API.
-- [ ] Check the user list for accounts or superusers you don't recognize, since the old setup would have let a compromised web function create them.
-
-`bootstrap-db` and `create-user` don't need to be run again: the database role and users are kept.
 
 ## Enrichment row order
 
@@ -567,7 +534,7 @@ Resolve-DnsName <token>._domainkey.silas.nyc -Type CNAME -Server 8.8.8.8   # eac
 
 The release:
 
-- [ ] The [admin command split](#admin-commands-reachable-from-the-web-function) is deployed and its steps are done.
+- [x] The [admin command split](#admin-commands-reachable-from-the-web-function) is deployed and its steps are done.
 - [ ] The whole test suite passes.
 - [ ] The release has passed the checks on the [test stack](#deployed-test-stack).
 - [ ] The README is updated.
@@ -788,3 +755,40 @@ Don't use `stamp head` unless the schema is current. On an older file it succeed
 **Today:** `row_order` numbers are shown but can't be edited; dragging is the only way to change them. Moves can leave rows with equal numbers, which an admin clears by dragging (see [Enrichment row order](#enrichment-row-order)).
 
 **To consider:** some form of "advanced" mode that lets an admin edit the ordering values directly.
+
+## Archive
+
+Completed one-time procedures.
+
+### Deploying the admin command split (2026-12-21)
+
+Completed 2026-12-21, moving the existing stack to the [admin command split](#admin-commands-reachable-from-the-web-function). Kept for reference; a new stack doesn't need these. The same release applied the migrations for `app_user.token_version` and [enrichment row order](#enrichment-row-order).
+
+- [x] Build and deploy as in [Updating](../README.md#updating), but **don't run its `migrate` command yet.** No parameters change.
+- [x] Note the `AdminFunctionName` output. It replaces `ApiFunctionName`, so change any saved command or script that uses the old name.
+- [x] **Before running `migrate`,** send `migrate` and `create-user` to the **API** function, as a compromised web function could. Each result should show `FunctionError`, and `out.json` should say `unsupported event`. If either succeeds, stop: the split isn't in effect.
+
+  ```powershell
+  $api = aws cloudformation describe-stack-resource --stack-name <StackName> --logical-resource-id ApiFunction --query StackResourceDetail.PhysicalResourceId --output text
+  '{"command": "migrate"}' | Set-Content -Encoding ascii migrate.json
+  aws lambda invoke --function-name $api --cli-binary-format raw-in-base64-out --payload file://migrate.json out.json; type out.json
+  '{"command": "create-user", "name": "split-check", "password": "not-a-real-account-1234"}' | Set-Content -Encoding ascii check.json
+  aws lambda invoke --function-name $api --cli-binary-format raw-in-base64-out --payload file://check.json out.json; type out.json; del check.json
+  ```
+
+- [x] Check that the web function has no permission to invoke the admin function. Its role can't be borrowed to try it, so ask AWS's policy simulator. The first result should be `implicitDeny`, and the second, which shows the check itself works, `allowed`:
+
+  ```powershell
+  $role = aws cloudformation describe-stack-resource --stack-name <StackName> --logical-resource-id WebFunctionRole --query StackResourceDetail.PhysicalResourceId --output text
+  $roleArn = aws iam get-role --role-name $role --query Role.Arn --output text
+  foreach ($name in "<AdminFunctionName>", $api) {
+      $arn = aws lambda get-function-configuration --function-name $name --query FunctionArn --output text
+      aws iam simulate-principal-policy --policy-source-arn $roleArn --action-names lambda:InvokeFunction --resource-arns $arn --query "EvaluationResults[0].EvalDecision" --output text
+  }
+  ```
+
+- [x] Run `migrate` on the **admin** function. It's safe if there is nothing to apply.
+- [x] Sign in to the site and open an admin page, to check that the web function can still invoke the API.
+- [x] Check the user list for accounts or superusers you don't recognize, since the old setup would have let a compromised web function create them.
+
+`bootstrap-db` and `create-user` don't need to be run again: the database role and users are kept.
