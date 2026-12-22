@@ -1,6 +1,6 @@
 # Planning
 
-Design notes for known issues, planned work and design decisions.
+Design notes for known issues, planned work and design decisions. Larger features also get an implementation plan in [implementation/](implementation/), split into chunks that can each be reviewed on their own.
 
 | Item | Status |
 |---|---|
@@ -11,8 +11,9 @@ Design notes for known issues, planned work and design decisions.
 | [Single-choice limit](#single-choice-limit) | TODO (expected-failure test). Can happen today. |
 | [Saving from a stale signup page](#saving-from-a-stale-signup-page) | TODO (expected-failure test). |
 | [Concurrent signup saves](#concurrent-signup-saves) | TODO (expected-failure test). |
-| [Emailed signup links](#emailed-signup-links) | Designed (2026-12-21). Not implemented. [Deployment checklist](#deployment-checklist). |
+| [Emailed signup links](#emailed-signup-links) | Designed (2026-12-21). Not implemented. [Implementation plan](implementation/email-v1/README.md). [Deployment checklist](#deployment-checklist). |
 | [Later email features](#later-email-features) | Recorded (2026-12-21). Not scheduled. |
+| [Current-state design document](#current-state-design-document) | Deferred (2026-12-21). Not scheduled. |
 | [Monitoring](#monitoring) | Separate initiative. Not designed or scheduled. |
 | [Volunteer authentication](#volunteer-authentication) | Designed (2026-12-21) as [emailed signup links](#emailed-signup-links). |
 | [Overwrites from two signup tabs](#overwrites-from-two-signup-tabs) | Deferred (2026-12-17) until email and calendar event support. |
@@ -218,7 +219,7 @@ The rule is stated at the top of [test_fragment_visibility.py](../tests/api/test
 
 ## Emailed signup links
 
-Designed 2026-12-21. Not implemented. This is phase 1 of email support.
+Designed 2026-12-21. Not implemented. This is phase 1 of email support. Built in the order given by the [implementation plan](implementation/email-v1/README.md).
 
 ### Scope
 
@@ -335,7 +336,7 @@ Opening the emailed link shows that the address received it. Nothing waits on th
 - v1 doesn't remove signups. A real volunteer who never opened the link looks the same as spam.
 - The migration marks existing signups verified, so they aren't mistaken for spam.
 - It isn't proof: a mail scanner that runs the page's script would also verify a signup.
-- Filtering doesn't undo the mail already sent. Spam with made-up addresses causes bounces, which can get SES sending paused. The per-IP rate limit is the only guard against that in v1.
+- Filtering doesn't undo the mail already sent. Spam with made-up addresses causes bounces, which can get SES sending paused. The per-IP [rate limits](#rate-limits) are the only guard against that in v1.
 
 ### API
 
@@ -348,21 +349,33 @@ Opening the emailed link shows that the address received it. Nothing waits on th
 
 - The web app relays the three signup endpoints, as it relays signups today.
 - **Remove `GET` and `PUT .../offers/<email>`** and their web relays. Security doesn't improve while they exist. About 20 test files call them and need updating, including some expected-failure tests for other items.
-- `POST` endpoints are rate limited per address and per client IP.
+- `POST` endpoints are [rate limited](#rate-limits).
 - Emails contain no text typed into the form, such as the name, so the form can't be used to send someone else's message.
+
+#### Rate limits
+
+Only creating a signup and asking for a link are limited. Loading and saving aren't. Each limit is one count covering both requests.
+
+| Counted by | Limit | Purpose |
+|---|---|---|
+| Email address, per event | 3 an hour, 10 a day | Stops repeat mail to one inbox |
+| Client IP, per event | 10 a minute, 60 an hour | Stops one client hammering an event |
+| Client IP, site-wide | 300 an hour | Backstop only, far above normal use |
+
+The tight limits are per event, so someone active in many events isn't held back. The site-wide limit is there because per-event limits alone give an abuser a fresh allowance for every event. These are starting values.
 
 ### Sending
 
 Through Amazon SES. The API Lambda has no route to the internet, so it queues mail and another function sends it.
 
 1. In the same transaction as the signup, the API adds a row to a new outbox table.
-2. The web Lambda then invokes a new mailer Lambda, outside the VPC, without waiting for it. A schedule, every few minutes, also invokes it to retry anything unsent.
+2. The web Lambda then invokes a new mailer Lambda, outside the VPC, without waiting for it. A schedule, every minute, also invokes it to retry anything unsent.
 3. The mailer invokes a new mail queue function, in the private network, to claim pending messages. It renders them, with their links.
 4. The mailer sends each one through SES and reports the result back.
 
 - Claiming and reporting are commands on the mail queue function, which only the mailer may invoke. The web app can't reach them, and the mailer can't reach the API function or the admin commands.
-- A claim lapses if no result is reported. A message can then be sent twice, which is harmless.
-- Attempts are limited, and the last error is kept on the row.
+- Claiming a message counts an attempt and sets the earliest time it can be claimed again: 1, 2, 4 and then 8 minutes later. This covers both a reported failure and a claim that never reports. In the second case a message can be sent twice, which is harmless.
+- After 6 attempts, about 23 to 28 minutes after the first, the message is given up on. The last error is kept on the row.
 - An outbox row records its kind, recipient, From name and address, Reply-To and, for now, the signup it's about. It never holds the token.
 - In Lambda the API only queues mail. Outside Lambda there is no mailer. See [Testing approach](#testing-approach).
 
@@ -389,8 +402,8 @@ All in [template.yaml](../template.yaml), in the stack's region:
 | Resource | Details |
 |---|---|
 | `MailQueueFunction` | In the private network, set up to reach the database as `ApiFunction` is. Takes only the claim and report commands. Same code package. |
-| `MailerFunction` | Outside the VPC. Handler in [lambda_handlers.py](../lambda_handlers.py), so the build script needs no change. It builds no Flask app. Timeout 60 seconds. |
-| Schedule on the mailer | A SAM `Schedule` event, `rate(5 minutes)` |
+| `MailerFunction` | Outside the VPC. Handler in [lambda_handlers.py](../lambda_handlers.py), so the build script needs no change. It builds no Flask app. Timeout 50 seconds. |
+| Schedule on the mailer | A SAM `Schedule` event, `rate(1 minute)` |
 | `LinkSecretKeySecret` | Generated like the other app keys. Retained if the stack is deleted, as losing it breaks every link. About $0.40 a month. |
 
 The private network gets no new route, endpoint or NAT gateway.
@@ -426,7 +439,7 @@ The API records the From address and Reply-To on each queued message. The mail q
 - **`SITE_URL`:** `https://<DomainName>/` once `DelegationComplete` is true. Before then, or without a domain, a new `SiteUrl` parameter filled from the `ExecuteApiUrl` output. Referring to the HTTP API from this function would risk a circular dependency.
 - **Locally,** `LINK_SECRET_KEY`, `SITE_URL` and `MAIL_FROM` have development defaults, as `API_SECRET_KEY` does. In Lambda, a missing one is an error.
 - **The web function invokes the mailer asynchronously,** and logs a failure without failing the request.
-- **Batches:** a claim takes a few messages at a time, and lapses after longer than the mailer's timeout. Concurrent mailers are safe, so no reserved concurrency is needed.
+- **Batches:** a claim takes up to 5 messages. The shortest wait before another claim, 1 minute, is longer than the mailer's timeout. Concurrent mailers are safe, so no reserved concurrency is needed.
 - **Logs** never include links or tokens.
 
 #### SES
@@ -482,43 +495,43 @@ A change isn't done until its **Verify** step passes. Rough upper limits on the 
 
 Google Workspace (already receiving mail for `silas.nyc`, so the MX records stay as they are):
 
-- [ ] Create the `volunteers@silas.nyc` group or alias, if it doesn't exist.
-- [ ] For a group, allow mail from outside the organization, and limit who can read the archive. An alias of your own mailbox needs neither.
+- [x] Create the `volunteers@silas.nyc` group or alias, if it doesn't exist.
+- [x] For a group, allow mail from outside the organization, and limit who can read the archive. An alias of your own mailbox needs neither.
   - **Verify:** a message from an outside address arrives, not held for moderation.
-- [ ] Check the Admin console for whether DKIM is already authenticating `silas.nyc`. If it isn't, generate the key, publish its record, then select **Start authentication**. Publishing the record alone doesn't turn signing on.
+- [x] Check the Admin console for whether DKIM is already authenticating `silas.nyc`. If it isn't, generate the key, publish its record, then select **Start authentication**. Publishing the record alone doesn't turn signing on.
   - **Verify:** the original of a message sent from Workspace to an outside Gmail address shows DKIM `PASS` for `silas.nyc`.
-- [ ] Add the SPF record. There was none on 2026-12-21. Include anything else that sends as `silas.nyc`.
+- [x] Add the SPF record. There was none on 2026-12-21. Include anything else that sends as `silas.nyc`.
   - **Verify:** that same original shows SPF `PASS`.
 - [ ] Add the DMARC record with `p=none`, with an address for reports. There was none on 2026-12-21.
   - **Verify:** the original shows DMARC `PASS`, and a first report arrives within a few days.
 
 SES, in the stack's region:
 
-- [ ] Verify the `silas.nyc` identity and publish the three DKIM records.
-- [ ] Set the `mail.silas.nyc` MAIL FROM domain and publish its MX and TXT records.
+- [x] Verify the `silas.nyc` identity and publish the three DKIM records.
+- [x] Set the `mail.silas.nyc` MAIL FROM domain and publish its MX and TXT records.
   - **Verify:** `VerifiedForSendingStatus` is true, and both `DkimAttributes.Status` and `MailFromAttributes.MailFromDomainStatus` are `SUCCESS`:
 
     ```powershell
     aws sesv2 get-email-identity --email-identity silas.nyc --region <region>
     ```
 
-- [ ] Turn on the account-level suppression list, and leave feedback forwarding on.
+- [x] Turn on the account-level suppression list, and leave feedback forwarding on.
   - **Verify:** `SuppressedReasons` from the next command lists `BOUNCE` and `COMPLAINT`, and `FeedbackForwardingStatus` from the previous one is true.
-- [ ] Request production access.
+- [x] Request production access.
   - **Verify:** `ProductionAccessEnabled` is true, `EnforcementStatus` is `HEALTHY`, and `SendQuota` is enough:
 
     ```powershell
     aws sesv2 get-account --region <region>
     ```
 
-- [ ] Send a test message through SES before any code depends on it, to an outside mailbox:
+- [x] Send a test message through SES before any code depends on it, to an outside mailbox:
 
   ```powershell
   aws sesv2 send-email --from-email-address volunteers@silas.nyc --destination ToAddresses=<you> --content "Simple={Subject={Data=Test},Body={Text={Data=Test}}}" --region <region>
   ```
 
   - **Verify:** it arrives outside spam, its original shows SPF, DKIM and DMARC `PASS`, and a reply reaches the group.
-- [ ] Send one to `bounce@simulator.amazonses.com` the same way.
+- [x] Send one to `bounce@simulator.amazonses.com` the same way.
   - **Verify:** the bounce notice arrives at `volunteers@silas.nyc`.
 
 To see whether a DNS record is publicly visible yet, ask an outside resolver:
@@ -550,7 +563,7 @@ The release:
 #### After deploying
 
 - [ ] Check that the mailer's schedule is running.
-  - **Verify:** its CloudWatch log shows a run every five minutes, without errors.
+  - **Verify:** its CloudWatch log shows a run every minute, without errors.
 - [ ] Recheck `aws sesv2 get-account` a few days later, to see that `EnforcementStatus` is still `HEALTHY`.
 - [ ] Set the Reply-To on each event that needs its own.
 - [ ] Sign up with a real address. Check that the email arrives, outside the spam folder.
@@ -677,7 +690,14 @@ Recorded 2026-12-21. Not designed or scheduled.
 - **Sending for a signed-in user.** Mail about an event can take replies at an admin's own address, often on another domain. From stays on our domain and their address goes in Reply-To. It must be verified, and they must belong to the event's organization.
 - **Link revocation.** An admin cuts off a volunteer's link and a new one is issued.
 - **Admin email:** password recovery and credential management.
+- **Purging sent mail records.** v1 keeps every outbox row. Revisit for long-term performance and cost, and for privacy regulations, as the rows hold volunteers' addresses.
 - **Calendar invites** and updates, and volunteers' responses.
+
+## Current-state design document
+
+Recorded 2026-12-21. Deferred until later.
+
+A master design document describing how the application works now. This file records changes and decisions, and [implementation/](implementation/) how features get built, so neither gives one description of the whole.
 
 ## Monitoring
 
