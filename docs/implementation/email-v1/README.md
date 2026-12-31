@@ -7,7 +7,7 @@ The design is in [Emailed signup links](../../planning.md#emailed-signup-links).
 | # | Chunk | Needs | Status |
 |---|---|---|---|
 | 01 | [Shared signup helper for tests](01-test-signup-helper.md) | | Done (2026-12-31) |
-| 02 | [Data model and migration](02-data-model.md) | | Not started |
+| 02 | [Data model and migration](02-data-model.md) | | Done (2026-12-31) |
 | 03 | [Link and session tokens](03-tokens.md) | 02 | Not started |
 | 04 | [Outbox and local delivery](04-outbox-and-local-delivery.md) | 02, 03 | Not started |
 | 05 | [Signup API and web relays](05-signup-api.md) | 01, 03, 04 | Not started |
@@ -44,3 +44,5 @@ Points the design doesn't settle.
 | How long sent outbox rows are kept | No purging in v1. [To be revisited](../../planning.md#later-email-features). | 04 |
 | Rate limits | [Per event by address and by IP, with a loose site-wide IP backstop](../../planning.md#rate-limits). Starting values. | 05 |
 | Header that carries the token | `X-Signup-Token` | 05 |
+| What the outbox records | One row per message and one per attempt, each with a disposition (`sent`, `failed`, `refused`, `cancelled`) and a detail, so the history survives. No `kind`: v1 sends one message. [A kind table is for later](../../planning.md#later-email-features). | 02, 04 |
+| Deleting a signup with mail | Its rows stay, pointing at nothing, and mail still due blocks the delete. Scrubbing the address is for the deletion feature. | 02 |

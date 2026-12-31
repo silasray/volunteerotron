@@ -4,8 +4,8 @@ import uuid
 from datetime import datetime, timezone
 
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import event, select
-from sqlalchemy.orm import Session, validates
+from sqlalchemy import event, select, update
+from sqlalchemy.orm import Session, object_session, validates
 from sqlalchemy.types import DateTime, TypeDecorator
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -188,6 +188,9 @@ class Event(db.Model):
     organization_id = db.Column(
         db.Uuid, db.ForeignKey("organization.id"), nullable=False, index=True
     )
+    # Where volunteers' replies to the event's email go. None means the default
+    # sender address. Not checked here; the configure page validates it.
+    reply_to = db.Column(db.String(255), nullable=True)
 
     __table_args__ = (
         db.UniqueConstraint("organization_id", "name", name="uq_event_organization_name"),
@@ -242,6 +245,12 @@ class VolunteerOffer(TimestampMixin, db.Model):
     email = db.Column(db.String(255), nullable=False)
     name = db.Column(db.String(255), nullable=False, default="", server_default="")
     event_id = db.Column(db.Uuid, db.ForeignKey("event.id"), nullable=False, index=True)
+    # Part of the signup's emailed link. Bumping it would end every link issued
+    # for the signup; nothing does yet.
+    link_version = db.Column(db.Integer, nullable=False, default=0, server_default="0")
+    # When the signup was first loaded with its emailed link, so the address
+    # received it. None until then. Set only through mark_verified.
+    verified_on = db.Column(UTCDateTime, nullable=True)
 
     event = db.relationship("Event", back_populates="offers")
     window_offers = db.relationship("VolunteerWindowOffer", back_populates="volunteer_offer")
@@ -252,6 +261,24 @@ class VolunteerOffer(TimestampMixin, db.Model):
     __table_args__ = (
         db.UniqueConstraint("event_id", "email", name="uq_volunteer_offer_event_email"),
     )
+
+    def mark_verified(self, now=None):
+        """Record that the address received the emailed link. True if this call
+        was the first to; a later call changes nothing, so the first time stays.
+
+        One conditional UPDATE, so two requests at once can't both be first, and
+        so updated_on, which tracks only what the volunteer provides, isn't
+        moved by its onupdate. Runs in the caller's transaction.
+        """
+        session = object_session(self)
+        result = session.execute(
+            update(VolunteerOffer)
+            .where(VolunteerOffer.id == self.id, VolunteerOffer.verified_on.is_(None))
+            .values(verified_on=now or _utcnow(), updated_on=VolunteerOffer.updated_on)
+            .execution_options(synchronize_session=False)
+        )
+        session.refresh(self, ["verified_on"])
+        return result.rowcount == 1
 
     def to_dict(self):
         return {
@@ -513,6 +540,82 @@ class VolunteerOfferEnrichment(TimestampMixin, db.Model):
             "enrichment_id": str(self.enrichment_id),
             **self.timestamps_dict(),
         }
+
+
+# How an attempt to send ended, as recorded by the mailer's report. A claim that
+# was never reported has none.
+#   sent       handed to the transport
+#   failed     failed in a way that may work later; retried
+#   refused    the app declined to send it (a recipient not allowed); not retried
+#   cancelled  its signup or event went away before it was sent
+OUTBOX_DISPOSITIONS = ("sent", "failed", "refused", "cancelled")
+
+
+class OutboxMessage(db.Model):
+    """An email waiting to be sent, or already handled. Holds no link or token:
+    the link is made from the signup when the message is rendered.
+
+    next_attempt_on is when the message is next due. None means nothing more
+    will happen to it: it was sent, refused, cancelled or given up. Which one is
+    in its last attempt.
+    """
+
+    id = db.Column(db.Uuid, primary_key=True, default=uuid.uuid4)
+    recipient = db.Column(db.String(255), nullable=False)
+    from_name = db.Column(db.String(255), nullable=True)
+    from_address = db.Column(db.String(255), nullable=False)
+    reply_to = db.Column(db.String(255), nullable=True)
+    # The signup is removed with SET NULL, not deleted along with it, so the
+    # record of what was sent survives. The row then keeps the recipient's
+    # address; a privacy deletion must scrub it.
+    volunteer_offer_id = db.Column(
+        db.Uuid, db.ForeignKey("volunteer_offer.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_on = db.Column(UTCDateTime, nullable=False, default=_utcnow)
+    next_attempt_on = db.Column(UTCDateTime, nullable=True, index=True)
+
+    attempts = db.relationship(
+        "OutboxAttempt", back_populates="outbox_message", order_by="OutboxAttempt.attempted_on"
+    )
+
+    __table_args__ = (
+        # Without a signup there is nothing to render a link from.
+        db.CheckConstraint(
+            "volunteer_offer_id IS NOT NULL OR next_attempt_on IS NULL",
+            name="ck_outbox_message_signup_while_due",
+        ),
+    )
+
+
+class OutboxAttempt(db.Model):
+    """One claim of an OutboxMessage for sending, and how it ended.
+
+    disposition and reported_on stay None until the mailer reports, so a claim
+    that never reported (the mailer died or timed out) is visible as such.
+    detail is the SES message id for a sent attempt, and the reason otherwise.
+    """
+
+    id = db.Column(db.Uuid, primary_key=True, default=uuid.uuid4)
+    outbox_message_id = db.Column(
+        db.Uuid, db.ForeignKey("outbox_message.id"), nullable=False, index=True
+    )
+    attempted_on = db.Column(UTCDateTime, nullable=False, default=_utcnow)
+    reported_on = db.Column(UTCDateTime, nullable=True)
+    disposition = db.Column(db.String(32), nullable=True)
+    detail = db.Column(db.Text, nullable=True)
+
+    outbox_message = db.relationship("OutboxMessage", back_populates="attempts")
+
+    __table_args__ = (
+        db.CheckConstraint(
+            "disposition IN (" + ", ".join(f"'{v}'" for v in OUTBOX_DISPOSITIONS) + ")",
+            name="ck_outbox_attempt_disposition",
+        ),
+        db.CheckConstraint(
+            "(reported_on IS NULL) = (disposition IS NULL)",
+            name="ck_outbox_attempt_reported_with_disposition",
+        ),
+    )
 
 
 class RateLimit(db.Model):
