@@ -1,6 +1,7 @@
 """The schema for emailed signup links: a signup's verification time and link
 version, an event's Reply-To, and the outbox with a row per attempt to send.
 Also the migration that adds them. Nothing here is used by a request yet."""
+import logging
 import uuid
 from datetime import datetime, timezone
 
@@ -11,9 +12,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from api.models import (
-    OUTBOX_DISPOSITIONS,
     Event,
     OutboxAttempt,
+    OutboxDisposition,
     OutboxMessage,
     VolunteerOffer,
     db,
@@ -91,6 +92,25 @@ def test_a_stale_copy_that_marks_second_is_not_first(db_ctx, offer):
     assert offer.verified_on == at(9)  # and now shows the stored time
 
 
+def test_the_first_mark_is_logged_quietly_without_the_address(db_ctx, offer, caplog):
+    with caplog.at_level(logging.DEBUG, logger="api.models"):
+        offer.mark_verified(now=at(9))
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.INFO, f"signup {offer.id} verified")]
+    assert offer.email not in caplog.text
+
+
+def test_a_repeat_mark_is_logged_as_a_warning_with_the_first_time(db_ctx, offer, caplog):
+    offer.mark_verified(now=at(9))
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="api.models"):
+        assert offer.mark_verified(now=at(10)) is False
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert str(offer.id) in record.getMessage() and at(9).isoformat() in record.getMessage()
+    assert offer.email not in caplog.text
+
+
 def test_editing_the_signup_still_moves_updated_on(db_ctx, offer):
     offer.mark_verified(now=at(9))
     offer.name = "Renamed"
@@ -104,28 +124,37 @@ def test_editing_the_signup_still_moves_updated_on(db_ctx, offer):
 def test_a_message_and_its_attempts_round_trip(db_ctx, offer):
     msg = message(offer, from_name="Spring Fair", reply_to="crew@example.com", next_attempt_on=at(2))
     msg.attempts.append(OutboxAttempt(attempted_on=at(2)))
-    msg.attempts.append(OutboxAttempt(attempted_on=at(3), reported_on=at(3), disposition="sent",
-                                      detail="0100-abc"))
+    msg.attempts.append(OutboxAttempt(attempted_on=at(3), reported_on=at(3),
+                                      disposition=OutboxDisposition.SENT, detail="0100-abc"))
     db_ctx.add(msg)
     db_ctx.commit()
     db_ctx.expire_all()
     fresh = db_ctx.scalar(select(OutboxMessage))
     assert fresh.created_on is not None and fresh.volunteer_offer_id == offer.id
-    assert [(a.disposition, a.detail) for a in fresh.attempts] == [(None, None), ("sent", "0100-abc")]
+    assert [(a.disposition, a.detail) for a in fresh.attempts] == [
+        (None, None), (OutboxDisposition.SENT, "0100-abc")]
 
 
-@pytest.mark.parametrize("disposition", OUTBOX_DISPOSITIONS)
-def test_every_disposition_is_accepted(db_ctx, offer, disposition):
+def test_dispositions_are_their_stored_strings():
+    assert OutboxDisposition.SENT == "sent"
+    assert f"{OutboxDisposition.REFUSED}" == "refused"
+    assert [d.value for d in OutboxDisposition] == ["sent", "failed", "refused", "cancelled"]
+
+
+@pytest.mark.parametrize("disposition", list(OutboxDisposition))
+def test_every_disposition_is_accepted_and_reads_back_as_its_string(db_ctx, offer, disposition):
     msg = message(offer)
     msg.attempts.append(OutboxAttempt(reported_on=at(2), disposition=disposition))
     db_ctx.add(msg)
     db_ctx.commit()
+    db_ctx.expire_all()
+    assert db_ctx.scalar(select(OutboxAttempt.disposition)) == disposition.value
 
 
 @pytest.mark.parametrize("fields", [
     {"reported_on": at(2), "disposition": "delivered"},  # not one of the dispositions
     {"reported_on": at(2)},                              # a report that says nothing
-    {"disposition": "sent"},                             # an outcome with no report time
+    {"disposition": OutboxDisposition.SENT},             # an outcome with no report time
 ], ids=["unknown disposition", "time but no outcome", "outcome but no time"])
 def test_an_attempt_reports_an_outcome_or_nothing(db_ctx, offer, fields):
     msg = message(offer)
@@ -150,7 +179,7 @@ def test_a_message_without_a_signup_can_never_be_due(db_ctx):
 
 def test_a_finished_message_keeps_its_record_when_its_signup_goes(db_ctx, offer):
     msg = message(offer, next_attempt_on=None)
-    msg.attempts.append(OutboxAttempt(reported_on=at(2), disposition="sent"))
+    msg.attempts.append(OutboxAttempt(reported_on=at(2), disposition=OutboxDisposition.SENT))
     db_ctx.add(msg)
     db_ctx.commit()
 
@@ -160,7 +189,7 @@ def test_a_finished_message_keeps_its_record_when_its_signup_goes(db_ctx, offer)
     db_ctx.expire_all()
     kept = db_ctx.scalar(select(OutboxMessage))
     assert kept.volunteer_offer_id is None
-    assert [a.disposition for a in kept.attempts] == ["sent"]
+    assert [a.disposition for a in kept.attempts] == [OutboxDisposition.SENT]
 
 
 def test_a_signup_with_mail_still_due_cannot_be_deleted(db_ctx, offer):
@@ -175,7 +204,7 @@ def test_a_signup_with_mail_still_due_cannot_be_deleted(db_ctx, offer):
 
     msg = db_ctx.scalar(select(OutboxMessage))
     msg.next_attempt_on = None
-    msg.attempts.append(OutboxAttempt(reported_on=at(3), disposition="cancelled",
+    msg.attempts.append(OutboxAttempt(reported_on=at(3), disposition=OutboxDisposition.CANCELLED,
                                       detail="signup deleted"))
     db_ctx.commit()
     db_ctx.delete(db_ctx.get(VolunteerOffer, offer.id))

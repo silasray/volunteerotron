@@ -1,4 +1,5 @@
 import enum
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -10,6 +11,7 @@ from sqlalchemy.types import DateTime, TypeDecorator
 from werkzeug.security import check_password_hash, generate_password_hash
 
 db = SQLAlchemy()
+log = logging.getLogger(__name__)
 
 
 class UTCDateTime(TypeDecorator):
@@ -269,6 +271,11 @@ class VolunteerOffer(TimestampMixin, db.Model):
         One conditional UPDATE, so two requests at once can't both be first, and
         so updated_on, which tracks only what the volunteer provides, isn't
         moved by its onupdate. Runs in the caller's transaction.
+
+        Both outcomes are logged, by signup id only. The first is at INFO, which
+        a deployed function's default log level drops. A repeat is at WARNING:
+        the volunteer may just have opened their link again, but a burst of them
+        is what someone hammering a link would look like, so it must be visible.
         """
         session = object_session(self)
         result = session.execute(
@@ -278,7 +285,13 @@ class VolunteerOffer(TimestampMixin, db.Model):
             .execution_options(synchronize_session=False)
         )
         session.refresh(self, ["verified_on"])
-        return result.rowcount == 1
+        first = result.rowcount == 1
+        if first:
+            log.info("signup %s verified", self.id)
+        else:
+            log.warning("signup %s was already verified, first at %s", self.id,
+                        self.verified_on.isoformat())
+        return first
 
     def to_dict(self):
         return {
@@ -542,13 +555,14 @@ class VolunteerOfferEnrichment(TimestampMixin, db.Model):
         }
 
 
-# How an attempt to send ended, as recorded by the mailer's report. A claim that
-# was never reported has none.
-#   sent       handed to the transport
-#   failed     failed in a way that may work later; retried
-#   refused    the app declined to send it (a recipient not allowed); not retried
-#   cancelled  its signup or event went away before it was sent
-OUTBOX_DISPOSITIONS = ("sent", "failed", "refused", "cancelled")
+class OutboxDisposition(enum.StrEnum):
+    """How an attempt to send ended, as recorded by the mailer's report. A claim
+    that was never reported has none. Members are their stored strings."""
+
+    SENT = "sent"            # handed to the transport
+    FAILED = "failed"        # failed in a way that may work later; retried
+    REFUSED = "refused"      # the app declined to send it (a recipient not allowed); not retried
+    CANCELLED = "cancelled"  # its signup or event went away before it was sent
 
 
 class OutboxMessage(db.Model):
@@ -601,14 +615,14 @@ class OutboxAttempt(db.Model):
     )
     attempted_on = db.Column(UTCDateTime, nullable=False, default=_utcnow)
     reported_on = db.Column(UTCDateTime, nullable=True)
-    disposition = db.Column(db.String(32), nullable=True)
+    disposition = db.Column(db.String(32), nullable=True)  # an OutboxDisposition
     detail = db.Column(db.Text, nullable=True)
 
     outbox_message = db.relationship("OutboxMessage", back_populates="attempts")
 
     __table_args__ = (
         db.CheckConstraint(
-            "disposition IN (" + ", ".join(f"'{v}'" for v in OUTBOX_DISPOSITIONS) + ")",
+            "disposition IN (" + ", ".join(f"'{d.value}'" for d in OutboxDisposition) + ")",
             name="ck_outbox_attempt_disposition",
         ),
         db.CheckConstraint(
