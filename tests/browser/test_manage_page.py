@@ -13,6 +13,7 @@ from selenium.webdriver.support.ui import Select
 from api.models import VolunteerWindow
 
 from tests.api.conftest import at
+from tests.signups import save_signup
 
 MANAGE = "/admin/acme/spring-fair/manage"
 
@@ -40,10 +41,9 @@ def setup(event, db_ctx, api, make_type, make_option, make_user, add_member, aut
     classes = make_type(event, name="Class", fields=(("Time", "calendar", False),))
     overlapping = make_option(classes, {"Time": (at(1, 15), at(1, 16))})
     for email, choices in (("amy", [overlapping]), ("bob", []), ("cat", [overlapping]), ("dan", [])):
-        resp = api.put(f"/api/acme/spring-fair/offers/{email}@example.com", json={
-            "name": email.title(), "window_ids": [str(morning.id), str(afternoon.id)] if email == "amy"
-            else [str(morning.id)], "enrichment_ids": [str(o.id) for o in choices]})
-        assert resp.status_code == 201
+        save_signup(api, f"{email}@example.com", name=email.title(),
+                    windows=[morning, afternoon] if email == "amy" else [morning],
+                    options=choices, expect=201)
     manager = make_user("manager")
     add_member(manager, event.organization)
     headers = auth(manager)

@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from api.models import EnrichmentFragmentType, EnrichmentType, TextEnrichment, VolunteerWindow
 
 from .conftest import field
+from tests.signups import save_signup
 
 CONFIG = "/api/admin/event-config/acme/spring-fair"
 
@@ -135,7 +136,7 @@ def test_malformed_ids_in_the_path_are_404(api, admin, path):
 @pytest.mark.parametrize("reassign_to", ["nope", 5, "", None, ["x"]])
 def test_malformed_reassign_target(api, admin, event, make_window, reassign_to):
     first, second = make_window(event, day=1), make_window(event, day=2)
-    api.put("/api/acme/spring-fair/offers/v@example.com", json={"window_ids": [str(first.id)]})
+    save_signup(api, "v@example.com", windows=[first], expect=201)
     resp = api.delete(f"{CONFIG}/windows/{first.id}", json={"reassign_to": reassign_to}, headers=admin)
     # A falsy target is no target: the conflict is reported instead.
     assert resp.status_code == (409 if not reassign_to else 400)

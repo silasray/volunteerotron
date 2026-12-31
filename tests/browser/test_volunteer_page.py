@@ -18,6 +18,7 @@ from sqlalchemy import select
 from api.models import VolunteerOffer, VolunteerWindow
 
 from tests.api.conftest import at
+from tests.signups import save_signup
 
 PATH = "/acme/spring-fair/volunteer"
 
@@ -178,9 +179,8 @@ def test_submit_creates_then_updates(page, options, event, window, db_ctx):
 
 def test_load_fills_the_form(page, options, event, window, api):
     w1, w2 = window(utc(2, 14), utc(2, 17)), window(utc(3, 14), utc(3, 17))
-    api.put("/api/acme/spring-fair/offers/vol@example.com", json={
-        "name": "Vol", "window_ids": [str(w2.id)],
-        "enrichment_ids": [str(options["parking"].id), str(options["small"].id)]})
+    save_signup(api, "vol@example.com", name="Vol", windows=[w2],
+                options=[options["parking"], options["small"]], expect=201)
     page.open(PATH)
     box(page, w1.id).click()  # changed before loading: replaced by what's saved
     page.fill("#name", "Someone else")
@@ -206,7 +206,7 @@ def test_load_unknown_email_clears_the_form(page, options, event, window):
 
 
 def test_load_reapplies_the_filter(page, options, api):
-    api.put("/api/acme/spring-fair/offers/vol@example.com", json={"enrichment_ids": [str(options["gate"].id)]})
+    save_signup(api, "vol@example.com", options=[options["gate"]], expect=201)
     page.open(PATH)
     page.fill('input[aria-label="Filter Roles"]', "park")
     page.fill("#email", "vol@example.com")
@@ -231,10 +231,8 @@ def marked(page):
 def saved_signup(page, options, event, window, api):
     """The page with a saved sign-up loaded: one window, Gate and a Small shirt."""
     kept, other = window(utc(2, 14), utc(2, 17)), window(utc(3, 14), utc(3, 17))
-    resp = api.put("/api/acme/spring-fair/offers/vol@example.com", json={
-        "window_ids": [str(kept.id)],
-        "enrichment_ids": [str(options["gate"].id), str(options["small"].id)]})
-    assert resp.status_code == 201
+    save_signup(api, "vol@example.com", windows=[kept],
+                options=[options["gate"], options["small"]], expect=201)
     page.open(PATH)
     page.fill("#email", "vol@example.com")
     page.click("#load")
@@ -339,10 +337,8 @@ def confirm(page):
 def unloaded_signup(page, options, event, window, api):
     """A saved sign-up (a window, Gate, a Small shirt, a name) and a page that hasn't loaded it."""
     kept, other = window(utc(2, 14), utc(2, 17)), window(utc(3, 14), utc(3, 17))
-    resp = api.put("/api/acme/spring-fair/offers/vol@example.com", json={
-        "name": "Vol", "window_ids": [str(kept.id)],
-        "enrichment_ids": [str(options["gate"].id), str(options["small"].id)]})
-    assert resp.status_code == 201
+    save_signup(api, "vol@example.com", name="Vol", windows=[kept],
+                options=[options["gate"], options["small"]], expect=201)
     page.open(PATH)
     ids = {"kept": str(kept.id), "other": str(other.id), **{k: str(o.id) for k, o in options.items()}}
     ids["all_saved"] = {ids["kept"], ids["gate"], ids["small"]}
@@ -437,8 +433,7 @@ def test_merge_keeps_filtered_out_options(page, unloaded_signup, db_ctx):
 
 def test_switching_to_another_saved_email_merges_into_it(page, unloaded_signup, db_ctx, api):
     ids = unloaded_signup
-    api.put("/api/acme/spring-fair/offers/second@example.com",
-            json={"name": "Second", "window_ids": [ids["other"]]})
+    save_signup(api, "second@example.com", name="Second", windows=[ids["other"]], expect=201)
     page.fill("#email", "vol@example.com")
     page.click("#load")
     page.wait_for_text("#status", "Loaded")
@@ -469,7 +464,7 @@ def test_saved_choices_missing_from_a_stale_page_are_kept(page, options, event, 
     shown = window(utc(2, 14), utc(2, 17))
     page.open(PATH)
     added_later = window(utc(4, 14), utc(4, 17))
-    api.put("/api/acme/spring-fair/offers/vol@example.com", json={"window_ids": [str(added_later.id)]})
+    save_signup(api, "vol@example.com", windows=[added_later], expect=201)
     page.fill("#email", "vol@example.com")
     box(page, shown.id).click()
     page.click("#submit")

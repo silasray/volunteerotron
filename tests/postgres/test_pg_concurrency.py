@@ -25,18 +25,11 @@ from api.models import (
     db,
 )
 from api.ratelimit_storage import AppDatabaseStorage
+from tests.signups import save_signup
 
 BASE = "/api/acme/spring-fair"
 EMAIL = "vol@example.com"
 RACE_LOST = "this sign-up was changed at the same time; please try again"
-
-
-def save(api, **body):
-    return api.put(f"{BASE}/offers/{EMAIL}", json={"name": "Vol", **body})
-
-
-def ids(*objs):
-    return [str(o.id) for o in objs]
 
 
 @pytest.fixture
@@ -72,15 +65,14 @@ def count(db_ctx, model):
 def test_two_first_saves(api, event, make_window, db_ctx, other_tab):
     window = make_window(event)
     other_tab(VolunteerOffer, event_id=event.id, email=EMAIL, name="Other tab")
-    resp = save(api, window_ids=ids(window))
-    assert resp.status_code == 409
+    resp = save_signup(api, EMAIL, name="Vol", windows=[window], expect=409)
     assert resp.json == {"error": RACE_LOST}
     # The other tab's save stands, and nothing of this one was written.
     db_ctx.expire_all()
     assert db_ctx.scalar(select(VolunteerOffer.name)) == "Other tab"
     assert count(db_ctx, VolunteerWindowOffer) == 0
     # Retrying, as the message asks, works.
-    assert save(api, window_ids=ids(window)).status_code == 200
+    save_signup(api, EMAIL, name="Vol", windows=[window], expect=200)
 
 
 @pytest.mark.xfail(strict=True, reason=(
@@ -89,11 +81,10 @@ def test_two_first_saves(api, event, make_window, db_ctx, other_tab):
     "IntegrityError is raised outside the try around commit()."))
 def test_two_saves_adding_the_same_window(api, event, make_window, db_ctx, other_tab):
     first, second = make_window(event, day=1), make_window(event, day=2)
-    assert save(api, window_ids=ids(first)).status_code == 201
+    save_signup(api, EMAIL, name="Vol", windows=[first], expect=201)
     offer = offer_id(db_ctx)
     other_tab(VolunteerWindowOffer, volunteer_offer_id=offer, volunteer_window_id=second.id)
-    resp = save(api, window_ids=ids(first, second))
-    assert resp.status_code == 409
+    resp = save_signup(api, EMAIL, name="Vol", windows=[first, second], expect=409)
     assert resp.json == {"error": RACE_LOST}
     assert count(db_ctx, VolunteerWindowOffer) == 2
 
@@ -101,11 +92,10 @@ def test_two_saves_adding_the_same_window(api, event, make_window, db_ctx, other
 def test_two_saves_choosing_the_same_option(api, event, make_type, make_option, db_ctx, other_tab):
     etype = make_type(event)
     a, b = make_option(etype, {"Label": "a"}), make_option(etype, {"Label": "b"})
-    assert save(api, enrichment_ids=ids(a)).status_code == 201
+    save_signup(api, EMAIL, name="Vol", options=[a], expect=201)
     offer = offer_id(db_ctx)
     other_tab(VolunteerOfferEnrichment, volunteer_offer_id=offer, enrichment_id=b.id)
-    resp = save(api, enrichment_ids=ids(a, b))
-    assert resp.status_code == 409
+    resp = save_signup(api, EMAIL, name="Vol", options=[a, b], expect=409)
     assert resp.json == {"error": RACE_LOST}
     assert count(db_ctx, VolunteerOfferEnrichment) == 2
 
