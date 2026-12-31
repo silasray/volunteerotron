@@ -37,19 +37,9 @@ def set_hidden(api, admin):
     return set_
 
 
-def save(api, *options, email=VOL, name="Vol", windows=()):
-    return save_signup(api, email, {
-        "name": name,
-        "window_ids": [str(w.id) for w in windows],
-        "enrichment_ids": [str(o.id) for o in options],
-    })
-
-
 def loaded(api, email=VOL):
     """The choices the volunteer sees when loading their offer."""
-    resp = read_signup(api, email)
-    assert resp.status_code == 200
-    return set(resp.json["enrichment_ids"])
+    return set(read_signup(api, email, expect=200).json["enrichment_ids"])
 
 
 def offered(api, etype):
@@ -86,7 +76,7 @@ def test_hidden_choices_survive_and_return(api, event, make_type, make_option, m
     gate, kitchen, spare = (make_option(roles, {"Label": v}) for v in ("Gate", "Kitchen", "Spare"))
     medium = make_option(shirts, {"Label": "M"})
     window = make_window(event)
-    assert save(api, gate, kitchen, medium).status_code == 201
+    save_signup(api, VOL, name="Vol", options=[gate, kitchen, medium], expect=201)
 
     set_hidden(roles, "Label", True)
     assert offered(api, roles) is None
@@ -94,7 +84,7 @@ def test_hidden_choices_survive_and_return(api, event, make_type, make_option, m
     assert stored(db_ctx) == ids(gate, kitchen, medium)
 
     # The volunteer keeps using the page: other changes save, hidden choices stay.
-    assert save(api, windows=[window], name="Renamed").status_code == 200
+    save_signup(api, VOL, name="Renamed", windows=[window], options=[], expect=200)
     assert stored(db_ctx) == ids(gate, kitchen)
 
     set_hidden(roles, "Label", False)
@@ -102,7 +92,7 @@ def test_hidden_choices_survive_and_return(api, event, make_type, make_option, m
     assert offered(api, roles).keys() == ids(gate, kitchen, spare)
 
     # Once shown again they're ordinary choices: the volunteer can change them.
-    assert save(api, gate, spare, windows=[window]).status_code == 200
+    save_signup(api, VOL, name="Vol", windows=[window], options=[gate, spare], expect=200)
     assert stored(db_ctx) == ids(gate, spare)
     assert loaded(api) == ids(gate, spare)
 
@@ -110,11 +100,11 @@ def test_hidden_choices_survive_and_return(api, event, make_type, make_option, m
 def test_repeated_hide_show_cycles(api, event, make_type, make_option, set_hidden, db_ctx):
     roles = make_type(event, name="Roles")
     gate = make_option(roles, {"Label": "Gate"})
-    save(api, gate)
+    save_signup(api, VOL, name="Vol", options=[gate], expect=(200, 201))
     for _ in range(3):
         set_hidden(roles, "Label", True)
         assert loaded(api) == set()
-        save(api)
+        save_signup(api, VOL, name="Vol", options=[], expect=(200, 201))
         set_hidden(roles, "Label", False)
         assert loaded(api) == ids(gate)
     assert stored(db_ctx) == ids(gate)
@@ -133,7 +123,7 @@ def test_hiding_fields_one_at_a_time(api, event, make_type, make_option, set_hid
     etype = make_type(event, fields=[(n, k, False) for n, k in FIELDS])
     chosen = make_option(etype, {"Code": "G1", "Label": "Gate", "When": (at(3), at(3, 12))})
     make_option(etype, {"Label": "Kitchen"})  # an option never chosen
-    save(api, chosen)
+    save_signup(api, VOL, name="Vol", options=[chosen], expect=(200, 201))
 
     for i, name in enumerate(order):
         set_hidden(etype, name, True)
@@ -142,14 +132,14 @@ def test_hiding_fields_one_at_a_time(api, event, make_type, make_option, set_hid
         assert (offered(api, etype) is None) == last, step
         assert loaded(api) == (set() if last else ids(chosen)), step
         # The volunteer resubmits exactly what their page shows.
-        assert save(api, *([] if last else [chosen])).status_code == 200, step
+        save_signup(api, VOL, name="Vol", options=[] if last else [chosen], expect=200)
         assert stored(db_ctx) == ids(chosen), step
 
     for name in reversed(order):
         set_hidden(etype, name, False)
         step = f"after showing {name}"
         assert loaded(api) == ids(chosen), step
-        assert save(api, chosen).status_code == 200, step
+        save_signup(api, VOL, name="Vol", options=[chosen], expect=200)
     assert stored(db_ctx) == ids(chosen)
 
 
@@ -159,11 +149,11 @@ def test_choice_whose_visible_values_are_all_hidden(api, event, make_type, make_
     listed, with no details, while the type is still offered."""
     etype = make_type(event, fields=(("Label", "text", False), ("Code", "text", False)))
     code_only = make_option(etype, {"Code": "G1"})
-    save(api, code_only)
+    save_signup(api, VOL, name="Vol", options=[code_only], expect=(200, 201))
     set_hidden(etype, "Code", True)
     assert offered(api, etype)[str(code_only.id)] == []
     assert loaded(api) == ids(code_only)
-    assert save(api, code_only).status_code == 200
+    save_signup(api, VOL, name="Vol", options=[code_only], expect=200)
     assert stored(db_ctx) == ids(code_only)
 
 
@@ -173,15 +163,15 @@ def test_choice_whose_visible_values_are_all_hidden(api, event, make_type, make_
 def test_single_choice_switch_after_reshow(api, event, make_type, make_option, set_hidden, db_ctx):
     shirts = make_type(event, name="Shirt", interaction="select")
     small, large = make_option(shirts, {"Label": "S"}), make_option(shirts, {"Label": "L"})
-    save(api, small)
+    save_signup(api, VOL, name="Vol", options=[small], expect=(200, 201))
     set_hidden(shirts, "Label", True)
-    save(api)
+    save_signup(api, VOL, name="Vol", options=[], expect=(200, 201))
     set_hidden(shirts, "Label", False)
     assert loaded(api) == ids(small)
 
-    assert save(api, small, large).status_code == 400  # still at most one
+    save_signup(api, VOL, name="Vol", options=[small, large], expect=400)  # still at most one
     assert stored(db_ctx) == ids(small)
-    assert save(api, large).status_code == 200
+    save_signup(api, VOL, name="Vol", options=[large], expect=200)
     assert stored(db_ctx) == ids(large)
 
 
@@ -214,9 +204,9 @@ def test_stale_page_cannot_add_now_hidden_option(api, event, make_type, make_opt
     add a choice from it by submitting; their existing choices are unaffected."""
     roles = make_type(event, name="Roles")
     gate, kitchen = make_option(roles, {"Label": "Gate"}), make_option(roles, {"Label": "Kitchen"})
-    save(api, gate)
+    save_signup(api, VOL, name="Vol", options=[gate], expect=(200, 201))
     set_hidden(roles, "Label", True)
-    save(api, gate, kitchen, name="New name")
+    save_signup(api, VOL, name="New name", options=[gate, kitchen], expect=400)
     assert stored(db_ctx) == ids(gate)
 
 
@@ -230,10 +220,10 @@ def test_stale_page_submission_is_handled_for_the_volunteer(api, event, make_typ
                                                             set_hidden, db_ctx):
     roles = make_type(event, name="Roles")
     gate, kitchen = make_option(roles, {"Label": "Gate"}), make_option(roles, {"Label": "Kitchen"})
-    save(api, gate)
+    save_signup(api, VOL, name="Vol", options=[gate], expect=(200, 201))
     set_hidden(roles, "Label", True)
 
-    resp = save(api, gate, kitchen, name="New name")
+    resp = save_signup(api, VOL, name="New name", options=[gate, kitchen], expect=None)
     assert str(kitchen.id) not in resp.get_data(as_text=True)  # no raw ids in what they're told
     db_ctx.expire_all()
     assert db_ctx.scalar(select(VolunteerOffer.name)) == "New name"  # other edits not lost
@@ -246,14 +236,14 @@ def test_each_volunteer_keeps_their_own_choices(api, event, make_type, make_opti
                                                 set_hidden, db_ctx):
     roles = make_type(event, name="Roles")
     gate, kitchen = make_option(roles, {"Label": "Gate"}), make_option(roles, {"Label": "Kitchen"})
-    save(api, gate, email="one@example.com")
-    save(api, kitchen, email="two@example.com")
-    save(api, email="three@example.com")
+    save_signup(api, "one@example.com", name="Vol", options=[gate], expect=(200, 201))
+    save_signup(api, "two@example.com", name="Vol", options=[kitchen], expect=(200, 201))
+    save_signup(api, "three@example.com", name="Vol", options=[], expect=(200, 201))
 
     set_hidden(roles, "Label", True)
     for email in ("one@example.com", "two@example.com", "three@example.com"):
         assert loaded(api, email) == set()
-        save(api, email=email)
+        save_signup(api, email, name="Vol", options=[], expect=(200, 201))
     set_hidden(roles, "Label", False)
 
     assert loaded(api, "one@example.com") == ids(gate)
@@ -267,11 +257,11 @@ def test_visibility_changes_leave_offer_untouched(api, event, make_type, make_op
     updated_on, and neither does a volunteer save that changes nothing."""
     etype = make_type(event, fields=(("Label", "text", False), ("Code", "text", False)))
     option = make_option(etype, {"Label": "Gate", "Code": "G1"})
-    save(api, option)
+    save_signup(api, VOL, name="Vol", options=[option], expect=(200, 201))
     before = updated_on(db_ctx)
 
     for name, hidden in (("Code", True), ("Label", True), ("Label", False), ("Code", False)):
         set_hidden(etype, name, hidden)
         assert updated_on(db_ctx) == before
-    save(api, option)
+    save_signup(api, VOL, name="Vol", options=[option], expect=(200, 201))
     assert updated_on(db_ctx) == before

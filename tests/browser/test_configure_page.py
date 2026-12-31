@@ -44,12 +44,6 @@ def windows(db_ctx):
     return [(w.start, w.end) for w in db_ctx.scalars(select(VolunteerWindow).order_by(VolunteerWindow.start))]
 
 
-def sign_up(api, email, window_ids=(), option_ids=()):
-    assert save_signup(api, email, {
-        "window_ids": [str(i) for i in window_ids], "enrichment_ids": [str(i) for i in option_ids]}
-    ).status_code in (200, 201)
-
-
 def message_dialog(page):
     page.wait(lambda: page.dialog_open("#values-error-dialog"), "the message dialog")
     return page.find("#values-error-summary").text, page.texts("#values-error-list li")
@@ -136,7 +130,7 @@ def test_window_without_offers_deletes_directly(admin, event, make_window, db_ct
 @pytest.fixture
 def two_windows(event, make_window, api):
     first, second = make_window(event, day=1), make_window(event, day=2)
-    sign_up(api, "a@example.com", [first.id])
+    save_signup(api, "a@example.com", windows=[first.id], expect=(200, 201))
     return first, second
 
 
@@ -175,7 +169,7 @@ def test_delete_dialog_cascade(admin, two_windows, db_ctx):
 
 def test_delete_dialog_with_nowhere_to_move(admin, event, make_window, api):
     only = make_window(event)
-    sign_up(api, "a@example.com", [only.id])
+    save_signup(api, "a@example.com", windows=[only.id], expect=(200, 201))
     admin.open(CONFIGURE)
     admin.click(".window-row button.danger")
     assert [o.text for o in Select(admin.find("#delete-dialog-target")).options] == ["(nothing else to move them to)"]
@@ -191,7 +185,7 @@ def slots(event, make_type, make_option, api):
     etype = make_type(event, name="Slots", fields=(("Label", "text", False), ("When", "calendar", False)))
     early = make_option(etype, {"Label": "Early", "When": (at(1, 13), at(1, 14))})
     late = make_option(etype, {"Label": "Late"})
-    sign_up(api, "a@example.com", option_ids=[early.id])
+    save_signup(api, "a@example.com", options=[early.id], expect=(200, 201))
     return etype, early, late
 
 
@@ -260,7 +254,7 @@ def test_add_field_dialog(admin, slots, db_ctx):
 
 def test_interaction_change_refused_shows_why(admin, slots, api):
     etype, early, late = slots
-    sign_up(api, "b@example.com", option_ids=[early.id, late.id])
+    save_signup(api, "b@example.com", options=[early.id, late.id], expect=(200, 201))
     admin.open(CONFIGURE)
     Select(admin.find(f'#type-{etype.id} select[name="volunteer_interaction"]')).select_by_visible_text("select")
     block(admin, etype).find_element("css selector", ".inline-form button").click()
@@ -583,7 +577,7 @@ def test_failed_save_keeps_the_marks(admin, slots):
 
 def test_refused_interaction_keeps_the_mark(admin, slots, api):
     etype, early, late = slots
-    sign_up(api, "b@example.com", option_ids=[early.id, late.id])
+    save_signup(api, "b@example.com", options=[early.id, late.id], expect=(200, 201))
     admin.open(CONFIGURE)
     Select(interaction(admin, etype)).select_by_visible_text("select")
     block(admin, etype).find_element("css selector", ".inline-form button").click()

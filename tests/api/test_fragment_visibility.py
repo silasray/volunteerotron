@@ -68,14 +68,6 @@ def _type_in(form_json, etype):
     return next((t for t in form_json["enrichment_types"] if t["id"] == str(etype.id)), None)
 
 
-def _put(api, *options, windows=()):
-    return save_signup(api, EMAIL, {
-        "name": "Vol",
-        "window_ids": [str(w.id) for w in windows],
-        "enrichment_ids": [str(o.id) for o in options],
-    })
-
-
 CASES = [
     pytest.param(layout, hidden, id="+".join(
         f"{kind}{'(hidden)' if h else ''}" for kind, h in zip(layout, hidden)))
@@ -108,9 +100,9 @@ def test_visibility_matrix(api, event, make_type, make_option, layout, hidden):
 
     if not visible:
         assert offered is None
-        assert _put(api, full).status_code == 400
-        assert _put(api, partial).status_code == 400
-        assert _put(api).status_code == 201
+        save_signup(api, EMAIL, name="Vol", options=[full], expect=400)
+        save_signup(api, EMAIL, name="Vol", options=[partial], expect=400)
+        save_signup(api, EMAIL, name="Vol", options=[], expect=201)
         return
 
     # Visible fields, sorted by name, with their content types.
@@ -128,7 +120,7 @@ def test_visibility_matrix(api, event, make_type, make_option, layout, hidden):
     assert options[str(partial.id)] == (
         [_expected_fragment(field(etype, names[0]), values[names[0]])] if names[0] in visible else [])
 
-    assert _put(api, full, partial).status_code == 201
+    save_signup(api, EMAIL, name="Vol", options=[full, partial], expect=201)
 
 
 # ---------------------------------------------------------------- types offered or not
@@ -138,7 +130,7 @@ def test_type_without_fields_is_not_offered(api, event, make_type, make_option):
     etype = make_type(event, fields=())
     option = make_option(etype)
     assert _type_in(_form(api).json, etype) is None
-    assert _put(api, option).status_code == 400
+    save_signup(api, EMAIL, name="Vol", options=[option], expect=400)
 
 
 def test_visible_type_without_options_is_offered_empty(api, event, make_type):
@@ -210,12 +202,12 @@ def test_hiding_and_showing_takes_effect_at_once(api, event, make_type, make_opt
 
     _set_hidden(api, admin_headers, field(etype, "Label"), True)
     assert _type_in(_form(api).json, etype) is None
-    assert _put(api, option).status_code == 400
+    save_signup(api, EMAIL, name="Vol", options=[option], expect=400)
 
     _set_hidden(api, admin_headers, field(etype, "Code"), False)
     offered = _type_in(_form(api).json, etype)
     assert [ft["name"] for ft in offered["fragment_types"]] == ["Code"]
-    assert _put(api, option).status_code == 201
+    save_signup(api, EMAIL, name="Vol", options=[option], expect=201)
 
 
 # ---------------------------------------------------------------- staff-only links: kept, never shown
@@ -227,9 +219,7 @@ def _links(db_ctx):
 
 
 def _loaded(api):
-    resp = read_signup(api, EMAIL)
-    assert resp.status_code == 200
-    return resp.json["enrichment_ids"]
+    return read_signup(api, EMAIL, expect=200).json["enrichment_ids"]
 
 
 def test_links_to_hidden_type_survive_volunteer_saves(
@@ -239,7 +229,7 @@ def test_links_to_hidden_type_survive_volunteer_saves(
     medium = make_option(shirts, {"Label": "M"})
     gate = make_option(staff, {"Label": "Gate crew"})
     window = make_window(event)
-    assert _put(api, medium, gate).status_code == 201
+    save_signup(api, EMAIL, name="Vol", options=[medium, gate], expect=201)
 
     _set_hidden(api, admin_headers, field(staff, "Label"), True)  # Team becomes staff-only
     db_ctx.expire_all()
@@ -247,14 +237,13 @@ def test_links_to_hidden_type_survive_volunteer_saves(
 
     # The volunteer no longer sees gate, on load or in a save's response...
     assert _loaded(api) == [str(medium.id)]
-    saved = _put(api, medium)
-    assert saved.status_code == 200
+    saved = save_signup(api, EMAIL, name="Vol", options=[medium], expect=200)
     assert saved.json["enrichment_ids"] == [str(medium.id)]
     # ...but it stays on the offer, and a save without it changes nothing.
     assert _links(db_ctx) == {str(medium.id), str(gate.id)}
     assert db_ctx.scalar(select(VolunteerOffer)).updated_on == updated_on
 
-    saved = _put(api, windows=[window])  # drops medium, keeps gate
+    saved = save_signup(api, EMAIL, name="Vol", windows=[window], options=[], expect=(200, 201))  # drops medium, keeps gate
     assert saved.json["enrichment_ids"] == []
     assert _links(db_ctx) == {str(gate.id)}
 
@@ -266,18 +255,18 @@ def test_links_to_hidden_type_survive_volunteer_saves(
 def test_volunteer_cannot_add_hidden_type_option(api, event, make_type, make_option, db_ctx):
     staff = make_type(event, name="Team", fields=(("Label", "text", True),))
     gate = make_option(staff, {"Label": "Gate crew"})
-    assert _put(api, gate).status_code == 400
+    save_signup(api, EMAIL, name="Vol", options=[gate], expect=400)
     assert _links(db_ctx) == set()
 
 
 def test_partly_hidden_type_stays_choosable(api, event, make_type, make_option, admin_headers, db_ctx):
     etype = make_type(event, fields=(("Label", "text", False), ("Code", "text", False)))
     option = make_option(etype, {"Label": "Gate", "Code": "G1"})
-    _put(api, option)
+    save_signup(api, EMAIL, name="Vol", options=[option], expect=(200, 201))
     _set_hidden(api, admin_headers, field(etype, "Code"), True)
-    assert _put(api).status_code == 200  # unchoosing still works
+    save_signup(api, EMAIL, name="Vol", options=[], expect=200)  # unchoosing still works
     assert _links(db_ctx) == set()
-    assert _put(api, option).status_code == 200
+    save_signup(api, EMAIL, name="Vol", options=[option], expect=200)
 
 
 def test_hidden_single_choice_link_survives_save(api, event, make_type, make_option, db_ctx):
@@ -287,12 +276,11 @@ def test_hidden_single_choice_link_survives_save(api, event, make_type, make_opt
     staff = make_type(event, name="Team", fields=(("Label", "text", True),), interaction="select")
     a = make_option(staff, {"Label": "A"})
     make_option(staff, {"Label": "B"})
-    assert _put(api).status_code == 201
+    save_signup(api, EMAIL, name="Vol", options=[], expect=201)
     offer = db_ctx.scalar(select(VolunteerOffer))
     db_ctx.add(VolunteerOfferEnrichment(volunteer_offer=offer, enrichment=a))
     db_ctx.commit()
-    saved = _put(api)
-    assert saved.status_code == 200
+    saved = save_signup(api, EMAIL, name="Vol", options=[], expect=200)
     assert saved.json["enrichment_ids"] == []
     assert _loaded(api) == []
     assert _links(db_ctx) == {str(a.id)}
@@ -303,6 +291,6 @@ def test_partly_hidden_type_links_stay_visible(api, event, make_type, make_optio
     keeps the volunteer's choice visible to them."""
     etype = make_type(event, fields=(("Label", "text", False), ("Code", "text", False)))
     option = make_option(etype, {"Label": "Gate", "Code": "G1"})
-    _put(api, option)
+    save_signup(api, EMAIL, name="Vol", options=[option], expect=(200, 201))
     _set_hidden(api, admin_headers, field(etype, "Code"), True)
     assert _loaded(api) == [str(option.id)]

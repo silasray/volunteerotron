@@ -41,13 +41,6 @@ def window(db_ctx, event):
     return make
 
 
-def sign_up(api, email, windows=(), options=()):
-    resp = save_signup(api, email, {
-        "name": email.split("@")[0], "window_ids": [str(w.id) for w in windows],
-        "enrichment_ids": [str(o.id) for o in options]})
-    assert resp.status_code in (200, 201), resp.json
-
-
 def manage(api, member):
     resp = api.get(f"{MANAGE}/windows", headers=member)
     assert resp.status_code == 200
@@ -104,27 +97,27 @@ def classes(event, make_type, make_option):
 ])
 def test_class_overlap(api, member, window, classes, class_hours, overlaps):
     w = window(9, 12)
-    sign_up(api, "a@example.com", [w], [classes(*class_hours)])
+    save_signup(api, "a@example.com", name="a", windows=[w], options=[classes(*class_hours)], expect=(200, 201))
     assert values(api, member, OVERLAP) == {("a@example.com", str(w.id)): overlaps}
 
 
 def test_any_chosen_class_overlapping_counts(api, member, window, classes):
     w = window(9, 12)
-    sign_up(api, "a@example.com", [w], [classes(13, 14), classes(11, 12)])
+    save_signup(api, "a@example.com", name="a", windows=[w], options=[classes(13, 14), classes(11, 12)], expect=(200, 201))
     assert values(api, member, OVERLAP) == {("a@example.com", str(w.id)): True}
 
 
 def test_overlap_is_per_window(api, member, window, classes):
     morning, evening = window(9, 12), window(18, 20)
-    sign_up(api, "a@example.com", [morning, evening], [classes(10, 11)])
+    save_signup(api, "a@example.com", name="a", windows=[morning, evening], options=[classes(10, 11)], expect=(200, 201))
     assert values(api, member, OVERLAP) == {
         ("a@example.com", str(morning.id)): True, ("a@example.com", str(evening.id)): False}
 
 
 def test_overlap_is_per_volunteer(api, member, window, classes):
     w = window(9, 12)
-    sign_up(api, "a@example.com", [w], [classes(10, 11)])
-    sign_up(api, "b@example.com", [w])
+    save_signup(api, "a@example.com", name="a", windows=[w], options=[classes(10, 11)], expect=(200, 201))
+    save_signup(api, "b@example.com", name="b", windows=[w], expect=(200, 201))
     assert values(api, member, OVERLAP) == {
         ("a@example.com", str(w.id)): True, ("b@example.com", str(w.id)): False}
 
@@ -132,7 +125,7 @@ def test_overlap_is_per_volunteer(api, member, window, classes):
 def test_type_and_field_names_ignore_case(api, member, event, window, make_type, make_option):
     etype = make_type(event, name="CLASS", fields=(("tIME", "calendar", False),))
     w = window(9, 12)
-    sign_up(api, "a@example.com", [w], [make_option(etype, {"tIME": (at(1, 10), at(1, 11))})])
+    save_signup(api, "a@example.com", name="a", windows=[w], options=[make_option(etype, {"tIME": (at(1, 10), at(1, 11))})], expect=(200, 201))
     assert values(api, member, OVERLAP) == {("a@example.com", str(w.id)): True}
 
 
@@ -141,7 +134,7 @@ def test_other_types_and_fields_are_ignored(api, member, event, window, make_typ
                                             type_name, field_name):
     etype = make_type(event, name=type_name, fields=((field_name, "calendar", False),))
     w = window(9, 12)
-    sign_up(api, "a@example.com", [w], [make_option(etype, {field_name: (at(1, 10), at(1, 11))})])
+    save_signup(api, "a@example.com", name="a", windows=[w], options=[make_option(etype, {field_name: (at(1, 10), at(1, 11))})], expect=(200, 201))
     assert values(api, member, OVERLAP) == {("a@example.com", str(w.id)): False}
 
 
@@ -149,7 +142,7 @@ def test_hidden_time_still_counts(api, member, event, window, make_type, make_op
     # Hiding a field hides it from volunteers, not from the manage view.
     etype = make_type(event, name="Class", fields=(("Time", "calendar", False),))
     w = window(9, 12)
-    sign_up(api, "a@example.com", [w], [make_option(etype, {"Time": (at(1, 10), at(1, 11))})])
+    save_signup(api, "a@example.com", name="a", windows=[w], options=[make_option(etype, {"Time": (at(1, 10), at(1, 11))})], expect=(200, 201))
     etype.fragment_types[0].hidden = True
     db_ctx.commit()
     assert values(api, member, OVERLAP) == {("a@example.com", str(w.id)): True}
@@ -172,21 +165,21 @@ def adjacency(api, member, email, *windows):
 ])
 def test_adjacency_by_gap(api, member, window, second, adjacent):
     first, other = window(9, 12), window(*second)
-    sign_up(api, "a@example.com", [first, other])
+    save_signup(api, "a@example.com", name="a", windows=[first, other], expect=(200, 201))
     accept(api, member, "a@example.com", first)
     assert adjacency(api, member, "a@example.com", first, other) == [False, adjacent]
 
 
 def test_adjacency_works_both_ways(api, member, window):
     first, second = window(9, 12), window(13, 15)
-    sign_up(api, "a@example.com", [first, second])
+    save_signup(api, "a@example.com", name="a", windows=[first, second], expect=(200, 201))
     accept(api, member, "a@example.com", second)
     assert adjacency(api, member, "a@example.com", first, second) == [True, False]
 
 
 def test_a_window_in_the_gap_blocks_adjacency(api, member, window):
     first, between, last = window(9, 11), window(11, 12), window(12, 13)
-    sign_up(api, "a@example.com", [first, last])
+    save_signup(api, "a@example.com", name="a", windows=[first, last], expect=(200, 201))
     accept(api, member, "a@example.com", first)
     # first and last are 1h apart, but `between` fills the gap: it's the
     # adjacent one, even though the volunteer didn't sign up for it.
@@ -201,7 +194,7 @@ def test_a_window_in_the_gap_blocks_adjacency(api, member, window):
 def test_only_windows_in_the_gap_block(api, member, window, other, blocks):
     first, last = window(9, 12), window(14, 15)
     window(*other)
-    sign_up(api, "a@example.com", [first, last])
+    save_signup(api, "a@example.com", name="a", windows=[first, last], expect=(200, 201))
     accept(api, member, "a@example.com", first)
     assert adjacency(api, member, "a@example.com", last) == [not blocks]
 
@@ -209,7 +202,7 @@ def test_only_windows_in_the_gap_block(api, member, window, other, blocks):
 def test_back_to_back_windows_cant_be_blocked(api, member, window):
     first, last = window(9, 12), window(12, 15)
     window(11, 13)  # overlaps both, but there's no gap for it to fill
-    sign_up(api, "a@example.com", [first, last])
+    save_signup(api, "a@example.com", name="a", windows=[first, last], expect=(200, 201))
     accept(api, member, "a@example.com", first)
     assert adjacency(api, member, "a@example.com", last) == [True]
 
@@ -217,7 +210,7 @@ def test_back_to_back_windows_cant_be_blocked(api, member, window):
 @pytest.mark.parametrize("response", [None, "denied"])
 def test_only_accepted_sign_ups_count(api, member, window, response):
     first, second = window(9, 12), window(12, 15)
-    sign_up(api, "a@example.com", [first, second])
+    save_signup(api, "a@example.com", name="a", windows=[first, second], expect=(200, 201))
     if response:
         for w in manage(api, member)["windows"]:
             for s in w["signups"]:
@@ -228,16 +221,16 @@ def test_only_accepted_sign_ups_count(api, member, window, response):
 
 def test_withdrawn_acceptance_doesnt_count(api, member, window):
     first, second = window(9, 12), window(12, 15)
-    sign_up(api, "a@example.com", [first, second])
+    save_signup(api, "a@example.com", name="a", windows=[first, second], expect=(200, 201))
     accept(api, member, "a@example.com", first)
-    sign_up(api, "a@example.com", [second])  # withdraws from the accepted window
+    save_signup(api, "a@example.com", name="a", windows=[second], expect=(200, 201))  # withdraws from the accepted window
     assert adjacency(api, member, "a@example.com", second) == [False]
 
 
 def test_another_volunteers_acceptance_doesnt_count(api, member, window):
     first, second = window(9, 12), window(12, 15)
-    sign_up(api, "a@example.com", [first])
-    sign_up(api, "b@example.com", [second])
+    save_signup(api, "a@example.com", name="a", windows=[first], expect=(200, 201))
+    save_signup(api, "b@example.com", name="b", windows=[second], expect=(200, 201))
     accept(api, member, "a@example.com", first)
     assert values(api, member, ADJACENT) == {
         ("a@example.com", str(first.id)): False, ("b@example.com", str(second.id)): False}

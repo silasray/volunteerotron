@@ -47,11 +47,6 @@ def windows(event, make_window):
     return Ref(make_window(event, day=1)), Ref(make_window(event, day=2))
 
 
-def sign_up(api, email, *windows):
-    resp = save_signup(api, email, {"name": "Vol", "window_ids": [str(w.id) for w in windows]})
-    assert resp.status_code in (200, 201)
-
-
 def delete(api, admin, window, body=None):
     return api.delete(f"{CONFIG}/windows/{window.id}", json=body, headers=admin)
 
@@ -91,8 +86,8 @@ def test_window_without_signups_deletes_outright(api, admin, windows, db_ctx):
 
 def test_active_signups_need_a_decision(api, admin, windows, db_ctx):
     first, _ = windows
-    sign_up(api, "a@example.com", first)
-    sign_up(api, "b@example.com", first)
+    save_signup(api, "a@example.com", name="Vol", windows=[first], expect=(200, 201))
+    save_signup(api, "b@example.com", name="Vol", windows=[first], expect=(200, 201))
     resp = delete(api, admin, first)
     assert resp.status_code == 409
     assert resp.json["linked_count"] == 2
@@ -102,8 +97,8 @@ def test_active_signups_need_a_decision(api, admin, windows, db_ctx):
 
 def test_cancelled_signups_dont_count(api, admin, windows, db_ctx):
     first, second = windows
-    sign_up(api, "a@example.com", first, second)
-    sign_up(api, "a@example.com", second)  # withdraws from the first window
+    save_signup(api, "a@example.com", name="Vol", windows=[first, second], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", windows=[second], expect=(200, 201))  # withdraws from the first window
     resp = delete(api, admin, first)
     assert resp.status_code == 200
     assert resp.json == {"deleted": True, "moved": 0, "removed": 0}
@@ -115,8 +110,8 @@ def test_cancelled_signups_dont_count(api, admin, windows, db_ctx):
 
 def test_cascade_removes_signups_and_their_responses(api, admin, windows, db_ctx):
     first, second = windows
-    sign_up(api, "a@example.com", first, second)
-    sign_up(api, "b@example.com", first)
+    save_signup(api, "a@example.com", name="Vol", windows=[first, second], expect=(200, 201))
+    save_signup(api, "b@example.com", name="Vol", windows=[first], expect=(200, 201))
     respond(db_ctx, signups(db_ctx, "a@example.com")[first.id])
     resp = delete(api, admin, first, {"cascade": True})
     assert resp.status_code == 200
@@ -130,7 +125,7 @@ def test_cascade_removes_signups_and_their_responses(api, admin, windows, db_ctx
 
 def test_cascade_wins_over_reassign(api, admin, windows, db_ctx):
     first, second = windows
-    sign_up(api, "a@example.com", first)
+    save_signup(api, "a@example.com", name="Vol", windows=[first], expect=(200, 201))
     resp = delete(api, admin, first, {"cascade": True, "reassign_to": str(second.id)})
     assert resp.json == {"deleted": True, "moved": 0, "removed": 1}
     assert signups(db_ctx, "a@example.com") == {}
@@ -141,7 +136,7 @@ def test_cascade_wins_over_reassign(api, admin, windows, db_ctx):
 
 def test_reassign_moves_signup_as_a_calendar_update(api, admin, windows, db_ctx):
     first, second = windows
-    sign_up(api, "a@example.com", first)
+    save_signup(api, "a@example.com", name="Vol", windows=[first], expect=(200, 201))
     before = signups(db_ctx, "a@example.com")[first.id]
     uid, sequence = before.uid, before.sequence
     resp = delete(api, admin, first, {"reassign_to": str(second.id)})
@@ -157,7 +152,7 @@ def test_reassign_moves_signup_as_a_calendar_update(api, admin, windows, db_ctx)
 
 def test_reassign_drops_the_response(api, admin, windows, db_ctx):
     first, second = windows
-    sign_up(api, "a@example.com", first)
+    save_signup(api, "a@example.com", name="Vol", windows=[first], expect=(200, 201))
     respond(db_ctx, signups(db_ctx, "a@example.com")[first.id], accepted=True)
     assert delete(api, admin, first, {"reassign_to": str(second.id)}).status_code == 200
     assert signups(db_ctx, "a@example.com")[second.id].response is None
@@ -166,7 +161,7 @@ def test_reassign_drops_the_response(api, admin, windows, db_ctx):
 
 def test_reassign_onto_an_active_signup_merges(api, admin, windows, db_ctx):
     first, second = windows
-    sign_up(api, "a@example.com", first, second)
+    save_signup(api, "a@example.com", name="Vol", windows=[first, second], expect=(200, 201))
     kept = signups(db_ctx, "a@example.com")[second.id]
     respond(db_ctx, kept, accepted=False)
     row_id, sequence = kept.id, kept.sequence
@@ -182,8 +177,8 @@ def test_reassign_onto_an_active_signup_merges(api, admin, windows, db_ctx):
 
 def test_reassign_onto_a_cancelled_signup_reactivates_it(api, admin, windows, db_ctx):
     first, second = windows
-    sign_up(api, "a@example.com", first, second)
-    sign_up(api, "a@example.com", first)  # withdraws from the second window
+    save_signup(api, "a@example.com", name="Vol", windows=[first, second], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", windows=[first], expect=(200, 201))  # withdraws from the second window
     cancelled = signups(db_ctx, "a@example.com")[second.id]
     assert cancelled.cancelled
     row_id, uid, sequence = cancelled.id, cancelled.uid, cancelled.sequence
@@ -201,18 +196,18 @@ def test_reassign_reactivation_keeps_the_targets_old_response(api, admin, window
     # Consistent with a volunteer re-selecting a window: the earlier answer was
     # for this same time, so it's kept (intended for now).
     first, second = windows
-    sign_up(api, "a@example.com", first, second)
+    save_signup(api, "a@example.com", name="Vol", windows=[first, second], expect=(200, 201))
     respond(db_ctx, signups(db_ctx, "a@example.com")[second.id], accepted=True)
-    sign_up(api, "a@example.com", first)
+    save_signup(api, "a@example.com", name="Vol", windows=[first], expect=(200, 201))
     assert delete(api, admin, first, {"reassign_to": str(second.id)}).status_code == 200
     assert signups(db_ctx, "a@example.com")[second.id].response.accepted is True
 
 
 def test_reassign_deletes_cancelled_signups_instead_of_moving_them(api, admin, windows, db_ctx):
     first, second = windows
-    sign_up(api, "a@example.com", first)
-    sign_up(api, "a@example.com")  # withdraws
-    sign_up(api, "b@example.com", first)
+    save_signup(api, "a@example.com", name="Vol", windows=[first], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", windows=[], expect=(200, 201))  # withdraws
+    save_signup(api, "b@example.com", name="Vol", windows=[first], expect=(200, 201))
     resp = delete(api, admin, first, {"reassign_to": str(second.id)})
     assert resp.json == {"deleted": True, "moved": 1, "removed": 0}
     assert signups(db_ctx, "a@example.com") == {}
@@ -221,9 +216,9 @@ def test_reassign_deletes_cancelled_signups_instead_of_moving_them(api, admin, w
 
 def test_reassign_several_volunteers(api, admin, windows, db_ctx):
     first, second = windows
-    sign_up(api, "a@example.com", first)               # moved
-    sign_up(api, "b@example.com", first, second)       # merged
-    sign_up(api, "c@example.com", second)              # not involved
+    save_signup(api, "a@example.com", name="Vol", windows=[first], expect=(200, 201))               # moved
+    save_signup(api, "b@example.com", name="Vol", windows=[first, second], expect=(200, 201))       # merged
+    save_signup(api, "c@example.com", name="Vol", windows=[second], expect=(200, 201))              # not involved
     resp = delete(api, admin, first, {"reassign_to": str(second.id)})
     assert resp.json == {"deleted": True, "moved": 2, "removed": 0}
     for email in ("a@example.com", "b@example.com", "c@example.com"):
@@ -234,7 +229,7 @@ def test_reassign_several_volunteers(api, admin, windows, db_ctx):
 def test_bad_reassign_target_changes_nothing(api, admin, windows, db_ctx, make_org, make_event, make_window,
                                              target):
     first, _ = windows
-    sign_up(api, "a@example.com", first)
+    save_signup(api, "a@example.com", name="Vol", windows=[first], expect=(200, 201))
     if target == "same":
         target_id, status = str(first.id), 400
     elif target == "other event":
@@ -262,7 +257,7 @@ def test_reassign_target_ignored_when_nothing_to_move(api, admin, windows, db_ct
 @pytest.mark.parametrize("body", [{"cascade": True}, "reassign"])
 def test_window_delete_leaves_offer_updated_on(api, admin, windows, db_ctx, body):
     first, second = windows
-    sign_up(api, "a@example.com", first, second)
+    save_signup(api, "a@example.com", name="Vol", windows=[first, second], expect=(200, 201))
     db_ctx.expire_all()
     offer = db_ctx.scalar(select(VolunteerOffer))
     updated_on = offer.updated_on

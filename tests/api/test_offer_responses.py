@@ -24,12 +24,6 @@ def member_headers(event, make_user, add_member, auth):
     return auth(user)
 
 
-def sign_up(api, email, *windows, name="Vol"):
-    resp = save_signup(api, email, {
-        "name": name, "window_ids": [str(w.id) for w in windows]})
-    assert resp.status_code in (200, 201)
-
-
 def manage_view(api, headers):
     resp = api.get(f"{MANAGE}/windows", headers=headers)
     assert resp.status_code == 200
@@ -61,7 +55,7 @@ def response_of(api, headers, sid):
 @pytest.fixture
 def signup(api, event, make_window, member_headers):
     window = make_window(event)
-    sign_up(api, "vol@example.com", window)
+    save_signup(api, "vol@example.com", name="Vol", windows=[window], expect=(200, 201))
     return {"window": window, "id": signup_id(api, member_headers, "vol@example.com", window)}
 
 
@@ -113,7 +107,7 @@ def test_unknown_signup_is_404(api, member_headers, signup):
 
 def test_withdrawn_signup_cannot_be_answered(api, member_headers, signup, db_ctx):
     respond(api, member_headers, signup["id"], "accepted")
-    sign_up(api, "vol@example.com")  # withdraws from every window
+    save_signup(api, "vol@example.com", name="Vol", windows=[], expect=(200, 201))  # withdraws from every window
     resp = respond(api, member_headers, signup["id"], "denied")
     assert resp.status_code == 409
     db_ctx.expire_all()
@@ -144,8 +138,8 @@ def test_resignup_keeps_earlier_response(api, member_headers, signup):
     window brings back the same sign-up with its earlier response. Change this
     test only if responses should reset on re-sign-up."""
     respond(api, member_headers, signup["id"], "accepted")
-    sign_up(api, "vol@example.com")
-    sign_up(api, "vol@example.com", signup["window"])
+    save_signup(api, "vol@example.com", name="Vol", windows=[], expect=(200, 201))
+    save_signup(api, "vol@example.com", name="Vol", windows=[signup["window"]], expect=(200, 201))
     again = signup_id(api, member_headers, "vol@example.com", signup["window"])
     assert again == signup["id"]
     assert response_of(api, member_headers, again)[0] == "accepted"
@@ -156,10 +150,10 @@ def test_resignup_keeps_earlier_response(api, member_headers, signup):
 
 def test_manage_view_lists_active_signups_in_order(api, event, make_window, member_headers):
     late, early = make_window(event, day=2), make_window(event, day=1)
-    sign_up(api, "first@example.com", early, late, name="First")
-    sign_up(api, "second@example.com", early, name="Second")
-    sign_up(api, "gone@example.com", early)
-    sign_up(api, "gone@example.com")  # withdrew
+    save_signup(api, "first@example.com", name="First", windows=[early, late], expect=(200, 201))
+    save_signup(api, "second@example.com", name="Second", windows=[early], expect=(200, 201))
+    save_signup(api, "gone@example.com", name="Vol", windows=[early], expect=(200, 201))
+    save_signup(api, "gone@example.com", name="Vol", windows=[], expect=(200, 201))  # withdrew
 
     view = manage_view(api, member_headers)
     assert [w["id"] for w in view["windows"]] == [str(early.id), str(late.id)]
@@ -170,7 +164,7 @@ def test_manage_view_lists_active_signups_in_order(api, event, make_window, memb
 
 def test_manage_view_shows_offer_time(api, event, make_window, member_headers, db_ctx):
     window = make_window(event)
-    sign_up(api, "vol@example.com", window)
+    save_signup(api, "vol@example.com", name="Vol", windows=[window], expect=(200, 201))
     db_ctx.expire_all()
     offer = db_ctx.scalar(select(VolunteerOffer))
     listed = manage_view(api, member_headers)["windows"][0]["signups"][0]

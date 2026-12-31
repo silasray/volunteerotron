@@ -51,9 +51,7 @@ def test_choice_survives_hide_and_returns_on_show(stack, db_ctx):
             assert not [m for c, m in session.pop("_flashes", []) if c == "error"]
 
     def volunteer_sees():
-        resp = read_signup(stack, VOL, web=True)
-        assert resp.status_code == 200
-        return resp.json["enrichment_ids"]
+        return read_signup(stack, VOL, expect=200, web=True).json["enrichment_ids"]
 
     def stored():
         db_ctx.expire_all()
@@ -63,13 +61,13 @@ def test_choice_survives_hide_and_returns_on_show(stack, db_ctx):
         page = stack.get("/acme/spring-fair/volunteer")
         return b"Roles" in page.data
 
-    assert save_signup(stack, VOL, {"name": "Vol", "enrichment_ids": [str(gate.id)]}, web=True).status_code == 201
+    save_signup(stack, VOL, name="Vol", options=[gate], expect=201, web=True)
     assert form_has_roles()
 
     set_hidden(True)
     assert not form_has_roles()
     assert volunteer_sees() == []
-    assert save_signup(stack, VOL, {"name": "Vol", "enrichment_ids": []}, web=True).status_code == 200
+    save_signup(stack, VOL, name="Vol", options=[], expect=200, web=True)
     assert stored() == [str(gate.id)]
 
     set_hidden(False)

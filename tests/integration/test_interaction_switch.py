@@ -36,8 +36,7 @@ def crowded(stack, db_ctx):
                       for o, v in zip(options, ("Gate", "Kitchen"))),
                     UserOrganization(user=admin, organization=org, is_admin=True)])
     db_ctx.commit()
-    resp = save_signup(stack, "vol@example.com", {"enrichment_ids": [str(o.id) for o in options]}, web=True)
-    assert resp.status_code == 201
+    save_signup(stack, "vol@example.com", options=options, expect=201, web=True)
     with stack.session_transaction() as session:
         session["csrf"] = CSRF
         session["api_token"] = issue_token(admin)

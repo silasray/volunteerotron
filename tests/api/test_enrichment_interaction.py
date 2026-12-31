@@ -26,12 +26,6 @@ def roles(event, make_type, make_option):
     return etype, [make_option(etype, {"Label": v}) for v in ("Gate", "Kitchen", "Parking")]
 
 
-def choose(api, email, *options):
-    resp = save_signup(api, email,
-                       {"name": email.split("@")[0], "enrichment_ids": [str(o.id) for o in options]})
-    assert resp.status_code in (200, 201)
-
-
 def switch(api, admin, etype, interaction):
     return api.patch(f"{CONFIG}/enrichment-types/{etype.id}",
                      json={"volunteer_interaction": interaction}, headers=admin)
@@ -45,9 +39,9 @@ def state(db_ctx, etype):
 
 def test_switch_allowed_when_every_offer_has_at_most_one(api, admin, roles, db_ctx):
     etype, (gate, kitchen, _) = roles
-    choose(api, "one@example.com", gate)
-    choose(api, "two@example.com", kitchen)
-    choose(api, "three@example.com")
+    save_signup(api, "one@example.com", name="one", options=[gate], expect=(200, 201))
+    save_signup(api, "two@example.com", name="two", options=[kitchen], expect=(200, 201))
+    save_signup(api, "three@example.com", name="three", options=[], expect=(200, 201))
     resp = switch(api, admin, etype, "select")
     assert resp.status_code == 200
     assert state(db_ctx, etype)[0] is VolunteerInteraction.SELECT
@@ -55,9 +49,9 @@ def test_switch_allowed_when_every_offer_has_at_most_one(api, admin, roles, db_c
 
 def test_switch_refused_while_an_offer_has_several(api, admin, roles, db_ctx):
     etype, (gate, kitchen, parking) = roles
-    choose(api, "one@example.com", gate, kitchen)
-    choose(api, "two@example.com", gate, kitchen, parking)
-    choose(api, "three@example.com", parking)
+    save_signup(api, "one@example.com", name="one", options=[gate, kitchen], expect=(200, 201))
+    save_signup(api, "two@example.com", name="two", options=[gate, kitchen, parking], expect=(200, 201))
+    save_signup(api, "three@example.com", name="three", options=[parking], expect=(200, 201))
     before = state(db_ctx, etype)
 
     resp = switch(api, admin, etype, "select")
@@ -68,22 +62,22 @@ def test_switch_refused_while_an_offer_has_several(api, admin, roles, db_ctx):
 
 def test_switch_allowed_once_resolved(api, admin, roles, db_ctx):
     etype, (gate, kitchen, _) = roles
-    choose(api, "one@example.com", gate, kitchen)
+    save_signup(api, "one@example.com", name="one", options=[gate, kitchen], expect=(200, 201))
     assert switch(api, admin, etype, "select").status_code == 409
-    choose(api, "one@example.com", kitchen)
+    save_signup(api, "one@example.com", name="one", options=[kitchen], expect=(200, 201))
     assert switch(api, admin, etype, "select").status_code == 200
 
 
 def test_switch_back_to_multiselect_always_allowed(api, admin, event, make_type, make_option):
     etype = make_type(event, name="Shirt", interaction="select")
-    choose(api, "one@example.com", make_option(etype, {"Label": "M"}))
+    save_signup(api, "one@example.com", name="one", options=[make_option(etype, {"Label": "M"})], expect=(200, 201))
     assert switch(api, admin, etype, "multiselect").status_code == 200
 
 
 def test_hidden_type_counts_too(api, admin, roles, db_ctx):
     """Choices stay on offers while a type is hidden, so they still block the switch."""
     etype, (gate, kitchen, _) = roles
-    choose(api, "one@example.com", gate, kitchen)
+    save_signup(api, "one@example.com", name="one", options=[gate, kitchen], expect=(200, 201))
     field_id = etype.fragment_types[0].id
     api.patch(f"{CONFIG}/fields/{field_id}", json={"hidden": True}, headers=admin)
     assert switch(api, admin, etype, "select").status_code == 409
@@ -99,8 +93,8 @@ def test_hidden_type_counts_too(api, admin, roles, db_ctx):
     "this marker."))
 def test_switch_refusal_supports_resolution(api, admin, roles):
     etype, (gate, kitchen, parking) = roles
-    choose(api, "one@example.com", gate, kitchen)
-    choose(api, "two@example.com", parking)
+    save_signup(api, "one@example.com", name="one", options=[gate, kitchen], expect=(200, 201))
+    save_signup(api, "two@example.com", name="two", options=[parking], expect=(200, 201))
     resp = switch(api, admin, etype, "select")
     body = resp.get_data(as_text=True)
     assert "one@example.com" in body
