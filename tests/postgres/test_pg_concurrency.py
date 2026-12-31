@@ -25,6 +25,7 @@ from api.models import (
     db,
 )
 from api.ratelimit_storage import AppDatabaseStorage
+from tests.signups import save_signup
 
 BASE = "/api/acme/spring-fair"
 EMAIL = "vol@example.com"
@@ -32,7 +33,7 @@ RACE_LOST = "this sign-up was changed at the same time; please try again"
 
 
 def save(api, **body):
-    return api.put(f"{BASE}/offers/{EMAIL}", json={"name": "Vol", **body})
+    return save_signup(api, EMAIL, {"name": "Vol", **body})
 
 
 def ids(*objs):

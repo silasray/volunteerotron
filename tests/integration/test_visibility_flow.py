@@ -17,10 +17,10 @@ from api.models import (
     VolunteerInteraction,
     VolunteerOfferEnrichment,
 )
+from tests.signups import read_signup, save_signup
 from tests.world import PASSWORD
 
 CSRF = "test-csrf"
-OFFER = "/acme/spring-fair/volunteer/offer"
 VOL = "vol@example.com"
 
 
@@ -51,7 +51,7 @@ def test_choice_survives_hide_and_returns_on_show(stack, db_ctx):
             assert not [m for c, m in session.pop("_flashes", []) if c == "error"]
 
     def volunteer_sees():
-        resp = stack.get(f"{OFFER}?email={VOL}")
+        resp = read_signup(stack, VOL, web=True)
         assert resp.status_code == 200
         return resp.json["enrichment_ids"]
 
@@ -63,13 +63,13 @@ def test_choice_survives_hide_and_returns_on_show(stack, db_ctx):
         page = stack.get("/acme/spring-fair/volunteer")
         return b"Roles" in page.data
 
-    assert stack.put(OFFER, json={"email": VOL, "name": "Vol", "enrichment_ids": [str(gate.id)]}).status_code == 201
+    assert save_signup(stack, VOL, {"name": "Vol", "enrichment_ids": [str(gate.id)]}, web=True).status_code == 201
     assert form_has_roles()
 
     set_hidden(True)
     assert not form_has_roles()
     assert volunteer_sees() == []
-    assert stack.put(OFFER, json={"email": VOL, "name": "Vol", "enrichment_ids": []}).status_code == 200
+    assert save_signup(stack, VOL, {"name": "Vol", "enrichment_ids": []}, web=True).status_code == 200
     assert stored() == [str(gate.id)]
 
     set_hidden(False)

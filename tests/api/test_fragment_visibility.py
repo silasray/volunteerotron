@@ -22,6 +22,7 @@ from sqlalchemy import select
 from api.models import VolunteerOffer, VolunteerOfferEnrichment
 
 from .conftest import at, field
+from tests.signups import read_signup, save_signup
 
 BASE = "/api/acme/spring-fair"
 EMAIL = "vol@example.com"
@@ -68,7 +69,7 @@ def _type_in(form_json, etype):
 
 
 def _put(api, *options, windows=()):
-    return api.put(f"{BASE}/offers/{EMAIL}", json={
+    return save_signup(api, EMAIL, {
         "name": "Vol",
         "window_ids": [str(w.id) for w in windows],
         "enrichment_ids": [str(o.id) for o in options],
@@ -226,7 +227,7 @@ def _links(db_ctx):
 
 
 def _loaded(api):
-    resp = api.get(f"{BASE}/offers/{EMAIL}")
+    resp = read_signup(api, EMAIL)
     assert resp.status_code == 200
     return resp.json["enrichment_ids"]
 

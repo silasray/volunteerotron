@@ -25,6 +25,7 @@ from api.models import (
 )
 
 from .conftest import at
+from tests.signups import save_signup
 
 BASE = "/api/acme/spring-fair"
 CONFIG = "/api/admin/event-config/acme/spring-fair"
@@ -51,7 +52,7 @@ def roles(event, make_type, make_option):
 
 
 def choose(api, email, *options):
-    resp = api.put(f"{BASE}/offers/{email}", json={"name": "Vol", "enrichment_ids": [str(o.id) for o in options]})
+    resp = save_signup(api, email, {"name": "Vol", "enrichment_ids": [str(o.id) for o in options]})
     assert resp.status_code in (200, 201)
 
 

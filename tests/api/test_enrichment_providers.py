@@ -15,6 +15,7 @@ from api.enrichment_providers import Column, EnrichmentProvider
 from api.models import VolunteerWindow
 
 from .conftest import at
+from tests.signups import save_signup
 
 BASE = "/api/acme/spring-fair"
 MANAGE = "/api/admin/event-manage/acme/spring-fair"
@@ -41,7 +42,7 @@ def window(db_ctx, event):
 
 
 def sign_up(api, email, windows=(), options=()):
-    resp = api.put(f"{BASE}/offers/{email}", json={
+    resp = save_signup(api, email, {
         "name": email.split("@")[0], "window_ids": [str(w.id) for w in windows],
         "enrichment_ids": [str(o.id) for o in options]})
     assert resp.status_code in (200, 201), resp.json

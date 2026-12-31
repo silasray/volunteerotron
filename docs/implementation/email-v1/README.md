@@ -6,7 +6,7 @@ The design is in [Emailed signup links](../../planning.md#emailed-signup-links).
 
 | # | Chunk | Needs | Status |
 |---|---|---|---|
-| 01 | [Shared signup helper for tests](01-test-signup-helper.md) | | Not started |
+| 01 | [Shared signup helper for tests](01-test-signup-helper.md) | | Done (2026-12-31) |
 | 02 | [Data model and migration](02-data-model.md) | | Not started |
 | 03 | [Link and session tokens](03-tokens.md) | 02 | Not started |
 | 04 | [Outbox and local delivery](04-outbox-and-local-delivery.md) | 02, 03 | Not started |

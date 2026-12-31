@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from api.models import VolunteerOffer, VolunteerOfferEnrichment
 
 from .conftest import at, field
+from tests.signups import read_signup, save_signup
 
 BASE = "/api/acme/spring-fair"
 CONFIG = "/api/admin/event-config/acme/spring-fair"
@@ -37,7 +38,7 @@ def set_hidden(api, admin):
 
 
 def save(api, *options, email=VOL, name="Vol", windows=()):
-    return api.put(f"{BASE}/offers/{email}", json={
+    return save_signup(api, email, {
         "name": name,
         "window_ids": [str(w.id) for w in windows],
         "enrichment_ids": [str(o.id) for o in options],
@@ -46,7 +47,7 @@ def save(api, *options, email=VOL, name="Vol", windows=()):
 
 def loaded(api, email=VOL):
     """The choices the volunteer sees when loading their offer."""
-    resp = api.get(f"{BASE}/offers/{email}")
+    resp = read_signup(api, email)
     assert resp.status_code == 200
     return set(resp.json["enrichment_ids"])
 

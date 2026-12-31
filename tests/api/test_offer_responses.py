@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 
 from api.models import VolunteerOffer, VolunteerOfferResponse, VolunteerWindowOffer, db
+from tests.signups import save_signup
 
 BASE = "/api/acme/spring-fair"
 MANAGE = "/api/admin/event-manage/acme/spring-fair"
@@ -24,7 +25,7 @@ def member_headers(event, make_user, add_member, auth):
 
 
 def sign_up(api, email, *windows, name="Vol"):
-    resp = api.put(f"{BASE}/offers/{email}", json={
+    resp = save_signup(api, email, {
         "name": name, "window_ids": [str(w.id) for w in windows]})
     assert resp.status_code in (200, 201)
 

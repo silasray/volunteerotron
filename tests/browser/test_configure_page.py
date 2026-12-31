@@ -27,6 +27,7 @@ from api.models import (
     VolunteerWindowOffer,
 )
 from tests.api.conftest import at, field
+from tests.signups import save_signup
 
 CONFIGURE = "/admin/acme/spring-fair/configure"
 
@@ -44,7 +45,7 @@ def windows(db_ctx):
 
 
 def sign_up(api, email, window_ids=(), option_ids=()):
-    assert api.put(f"/api/acme/spring-fair/offers/{email}", json={
+    assert save_signup(api, email, {
         "window_ids": [str(i) for i in window_ids], "enrichment_ids": [str(i) for i in option_ids]}
     ).status_code in (200, 201)
 

@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from api.models import EnrichmentType, VolunteerInteraction, VolunteerOfferEnrichment
+from tests.signups import save_signup
 
 BASE = "/api/acme/spring-fair"
 CONFIG = "/api/admin/event-config/acme/spring-fair"
@@ -26,8 +27,8 @@ def roles(event, make_type, make_option):
 
 
 def choose(api, email, *options):
-    resp = api.put(f"{BASE}/offers/{email}",
-                   json={"name": email.split("@")[0], "enrichment_ids": [str(o.id) for o in options]})
+    resp = save_signup(api, email,
+                       {"name": email.split("@")[0], "enrichment_ids": [str(o.id) for o in options]})
     assert resp.status_code in (200, 201)
 
 

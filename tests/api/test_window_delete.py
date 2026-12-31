@@ -21,6 +21,7 @@ from api.models import (
     VolunteerWindow,
     VolunteerWindowOffer,
 )
+from tests.signups import save_signup
 
 BASE = "/api/acme/spring-fair"
 CONFIG = "/api/admin/event-config/acme/spring-fair"
@@ -47,7 +48,7 @@ def windows(event, make_window):
 
 
 def sign_up(api, email, *windows):
-    resp = api.put(f"{BASE}/offers/{email}", json={"name": "Vol", "window_ids": [str(w.id) for w in windows]})
+    resp = save_signup(api, email, {"name": "Vol", "window_ids": [str(w.id) for w in windows]})
     assert resp.status_code in (200, 201)
 
 

@@ -16,6 +16,7 @@ from api.models import (
     UserOrganization,
     VolunteerInteraction,
 )
+from tests.signups import save_signup
 from tests.world import PASSWORD
 
 CSRF = "test-csrf"
@@ -35,8 +36,7 @@ def crowded(stack, db_ctx):
                       for o, v in zip(options, ("Gate", "Kitchen"))),
                     UserOrganization(user=admin, organization=org, is_admin=True)])
     db_ctx.commit()
-    resp = stack.put("/acme/spring-fair/volunteer/offer", json={
-        "email": "vol@example.com", "enrichment_ids": [str(o.id) for o in options]})
+    resp = save_signup(stack, "vol@example.com", {"enrichment_ids": [str(o.id) for o in options]}, web=True)
     assert resp.status_code == 201
     with stack.session_transaction() as session:
         session["csrf"] = CSRF
