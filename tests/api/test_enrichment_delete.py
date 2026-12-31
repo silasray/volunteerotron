@@ -89,8 +89,8 @@ def test_unchosen_option_deletes_with_its_values(api, admin, roles, db_ctx):
 
 def test_chosen_option_needs_a_decision(api, admin, roles, db_ctx):
     _, (gate, kitchen, _) = roles
-    save_signup(api, "a@example.com", name="Vol", options=[gate], expect=(200, 201))
-    save_signup(api, "b@example.com", name="Vol", options=[gate, kitchen], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[gate], expect=201)
+    save_signup(api, "b@example.com", name="Vol", options=[gate, kitchen], expect=201)
     resp = delete_option(api, admin, gate)
     assert resp.status_code == 409
     assert resp.json["linked_count"] == 2
@@ -100,7 +100,7 @@ def test_chosen_option_needs_a_decision(api, admin, roles, db_ctx):
 
 def test_cascade_drops_the_choice_only(api, admin, roles, db_ctx):
     _, (gate, kitchen, _) = roles
-    save_signup(api, "a@example.com", name="Vol", options=[gate, kitchen], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[gate, kitchen], expect=201)
     resp = delete_option(api, admin, gate, {"cascade": True})
     assert resp.json == {"deleted": True, "moved": 0}
     assert chosen(db_ctx, "a@example.com") == ids(kitchen)
@@ -108,8 +108,8 @@ def test_cascade_drops_the_choice_only(api, admin, roles, db_ctx):
 
 def test_reassign_moves_the_choice(api, admin, roles, db_ctx):
     _, (gate, kitchen, parking) = roles
-    save_signup(api, "a@example.com", name="Vol", options=[gate], expect=(200, 201))
-    save_signup(api, "b@example.com", name="Vol", options=[gate, parking], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[gate], expect=201)
+    save_signup(api, "b@example.com", name="Vol", options=[gate, parking], expect=201)
     resp = delete_option(api, admin, gate, {"reassign_to": str(kitchen.id)})
     assert resp.status_code == 200
     assert resp.json == {"deleted": True, "moved": 2}
@@ -122,7 +122,7 @@ def test_reassign_moves_the_choice(api, admin, roles, db_ctx):
 @pytest.mark.filterwarnings("error::sqlalchemy.exc.SAWarning")
 def test_reassign_onto_an_existing_choice_drops_the_duplicate(api, admin, roles, db_ctx):
     _, (gate, kitchen, _) = roles
-    save_signup(api, "a@example.com", name="Vol", options=[gate, kitchen], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[gate, kitchen], expect=201)
     resp = delete_option(api, admin, gate, {"reassign_to": str(kitchen.id)})
     assert resp.json == {"deleted": True, "moved": 0}
     assert chosen(db_ctx, "a@example.com") == ids(kitchen)
@@ -131,8 +131,8 @@ def test_reassign_onto_an_existing_choice_drops_the_duplicate(api, admin, roles,
 def test_reassign_within_single_choice_keeps_one_link(api, admin, event, make_type, make_option, db_ctx):
     shirt = make_type(event, name="Shirt", interaction="select")
     small, large = make_option(shirt, {"Label": "S"}), make_option(shirt, {"Label": "L"})
-    save_signup(api, "a@example.com", name="Vol", options=[small], expect=(200, 201))
-    save_signup(api, "b@example.com", name="Vol", options=[large], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[small], expect=201)
+    save_signup(api, "b@example.com", name="Vol", options=[large], expect=201)
     assert delete_option(api, admin, small, {"reassign_to": str(large.id)}).status_code == 200
     assert chosen(db_ctx, "a@example.com") == ids(large)
     assert chosen(db_ctx, "b@example.com") == ids(large)
@@ -142,7 +142,7 @@ def test_reassign_within_single_choice_keeps_one_link(api, admin, event, make_ty
 def test_bad_reassign_target_changes_nothing(api, admin, roles, event, make_type, make_option,
                                              make_org, make_event, db_ctx, target):
     _, (gate, _, _) = roles
-    save_signup(api, "a@example.com", name="Vol", options=[gate], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[gate], expect=201)
     if target == "same":
         target_id, status = str(gate.id), 400
     elif target == "other type":
@@ -182,8 +182,8 @@ def test_unchosen_type_deletes_with_fields_options_and_values(api, admin, event,
 
 def test_chosen_type_needs_cascade(api, admin, roles, db_ctx):
     etype, (gate, kitchen, parking) = roles
-    save_signup(api, "a@example.com", name="Vol", options=[gate, kitchen], expect=(200, 201))
-    save_signup(api, "b@example.com", name="Vol", options=[parking], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[gate, kitchen], expect=201)
+    save_signup(api, "b@example.com", name="Vol", options=[parking], expect=201)
     resp = delete_type(api, admin, etype)
     assert resp.status_code == 409
     assert resp.json["linked_count"] == 3
@@ -195,7 +195,7 @@ def test_chosen_type_needs_cascade(api, admin, roles, db_ctx):
 def test_type_cascade_drops_only_that_types_choices(api, admin, roles, event, make_type, make_option, db_ctx):
     etype, (gate, _, _) = roles
     vegan = make_option(make_type(event, name="Diet"), {"Label": "Vegan"})
-    save_signup(api, "a@example.com", name="Vol", options=[gate, vegan], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[gate, vegan], expect=201)
     resp = delete_type(api, admin, etype, {"cascade": True})
     assert resp.json == {"deleted": True, "removed": 1}
     assert chosen(db_ctx, "a@example.com") == ids(vegan)
@@ -243,7 +243,7 @@ def test_field_with_values_needs_cascade(api, admin, slots, db_ctx, name, rows, 
 
 def test_field_cascade_leaves_choices_and_other_values(api, admin, slots, db_ctx):
     fields, (early, late) = slots
-    save_signup(api, "a@example.com", name="Vol", options=[early], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[early], expect=201)
     assert delete_field(api, admin, fields["When"], {"cascade": True}).status_code == 200
     assert chosen(db_ctx, "a@example.com") == ids(early)
     assert count(db_ctx, TextEnrichment) == 2
@@ -271,7 +271,7 @@ def test_field_names_are_unique_per_type_ignoring_case(api, admin, event, make_t
 @pytest.mark.parametrize("action", ["option cascade", "option reassign", "type cascade"])
 def test_deletes_leave_offer_updated_on(api, admin, roles, db_ctx, action):
     etype, (gate, kitchen, _) = roles
-    save_signup(api, "a@example.com", name="Vol", options=[gate], expect=(200, 201))
+    save_signup(api, "a@example.com", name="Vol", options=[gate], expect=201)
     db_ctx.expire_all()
     offer = db_ctx.scalar(select(VolunteerOffer))
     offer_id, updated_on = offer.id, offer.updated_on

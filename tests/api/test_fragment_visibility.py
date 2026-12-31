@@ -243,7 +243,7 @@ def test_links_to_hidden_type_survive_volunteer_saves(
     assert _links(db_ctx) == {str(medium.id), str(gate.id)}
     assert db_ctx.scalar(select(VolunteerOffer)).updated_on == updated_on
 
-    saved = save_signup(api, EMAIL, name="Vol", windows=[window], options=[], expect=(200, 201))  # drops medium, keeps gate
+    saved = save_signup(api, EMAIL, name="Vol", windows=[window], options=[], expect=200)  # drops medium, keeps gate
     assert saved.json["enrichment_ids"] == []
     assert _links(db_ctx) == {str(gate.id)}
 
@@ -262,7 +262,7 @@ def test_volunteer_cannot_add_hidden_type_option(api, event, make_type, make_opt
 def test_partly_hidden_type_stays_choosable(api, event, make_type, make_option, admin_headers, db_ctx):
     etype = make_type(event, fields=(("Label", "text", False), ("Code", "text", False)))
     option = make_option(etype, {"Label": "Gate", "Code": "G1"})
-    save_signup(api, EMAIL, name="Vol", options=[option], expect=(200, 201))
+    save_signup(api, EMAIL, name="Vol", options=[option], expect=201)
     _set_hidden(api, admin_headers, field(etype, "Code"), True)
     save_signup(api, EMAIL, name="Vol", options=[], expect=200)  # unchoosing still works
     assert _links(db_ctx) == set()
@@ -291,6 +291,6 @@ def test_partly_hidden_type_links_stay_visible(api, event, make_type, make_optio
     keeps the volunteer's choice visible to them."""
     etype = make_type(event, fields=(("Label", "text", False), ("Code", "text", False)))
     option = make_option(etype, {"Label": "Gate", "Code": "G1"})
-    save_signup(api, EMAIL, name="Vol", options=[option], expect=(200, 201))
+    save_signup(api, EMAIL, name="Vol", options=[option], expect=201)
     _set_hidden(api, admin_headers, field(etype, "Code"), True)
     assert _loaded(api) == [str(option.id)]
