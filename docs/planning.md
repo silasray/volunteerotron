@@ -374,9 +374,12 @@ Through Amazon SES. The API Lambda has no route to the internet, so it queues ma
 4. The mailer sends each one through SES and reports the result back.
 
 - Claiming and reporting are commands on the mail queue function, which only the mailer may invoke. The web app can't reach them, and the mailer can't reach the API function or the admin commands.
-- Claiming a message counts an attempt and sets the earliest time it can be claimed again: 1, 2, 4 and then 8 minutes later. This covers both a reported failure and a claim that never reports. In the second case a message can be sent twice, which is harmless.
-- After 6 attempts, about 23 to 28 minutes after the first, the message is given up on. The last error is kept on the row.
-- An outbox row records its kind, recipient, From name and address, Reply-To and, for now, the signup it's about. It never holds the token.
+- Claiming a message adds a row to a second table, one per attempt, and sets the earliest time the message can be claimed again: 1, 2, 4 and then 8 minutes later. The mailer's report fills in how the attempt ended. A claim that is never reported has no outcome, and the message is retried all the same. In that case it can be sent twice, which is harmless.
+- After 6 attempts, about 23 to 28 minutes after the first, the message is given up on: claiming the 6th clears its next attempt time.
+- An attempt ends as `sent` (the transport took it), `failed` (it may work later, so it's retried), `refused` (the app declined to send it, such as a recipient the test stack doesn't allow; not retried) or `cancelled` (its signup or event went away first). Its detail is the SES message id for `sent`, and the reason otherwise.
+- A message's next attempt time is empty once nothing more will happen to it, whether it was sent, refused, cancelled or given up. Its last attempt says which.
+- An outbox row records the recipient, From name and address, Reply-To and the signup it's about. It never holds the token. It has no kind: v1 sends one message. See [Later email features](#later-email-features).
+- Deleting a signup keeps its outbox rows, as the record of what was sent, and leaves them pointing at nothing. The database refuses the delete while a message is still due, so cancel its mail first. The rows still hold the address, so deleting a person's data, a volunteer's or an admin's, has to scrub it too. See [Later email features](#later-email-features).
 - In Lambda the API only queues mail. Outside Lambda there is no mailer. See [Testing approach](#testing-approach).
 
 ### Sender
@@ -388,7 +391,7 @@ Through Amazon SES. The API Lambda has no route to the internet, so it queues ma
 ### Event Reply-To
 
 - A new optional field on the event, set on the configure page by an organization admin, like the event's other settings. Clearing it restores the default.
-- It must be a single plain address: no display name, list or line breaks.
+- It must be a single plain address: no display name, list or line breaks. It names an address, not a person: [later](#later-email-features) it may point at a user instead.
 - It isn't verified in v1. A typo sends volunteers' replies, and their links, to the wrong place, so the page shows the address in use.
 - Volunteers see it in their mail, but the public volunteer form data doesn't include it.
 - A queued message keeps the Reply-To it was created with.
@@ -579,7 +582,7 @@ The release:
 
 ### Rollout
 
-- A migration adds the link version and verification time to signups, the Reply-To address to events, and the outbox table.
+- A migration adds the link version and verification time to signups, the Reply-To address to events, and the outbox tables.
 - Existing signups get a link through a link request.
 
 ### Testing approach
@@ -686,10 +689,19 @@ Recorded 2026-12-21. Not designed or scheduled.
 - **More email configuration.** v1 has a Reply-To per event. Later: the From name and address per event, and settings for organizations. The closest setting wins: event, then organization, then the default, `volunteers@silas.nyc`.
 - **Templated email from the manage page.** Replace the email list form at the bottom of the page with a templated email form, using the existing filters to build the recipient list.
 - **Removing unverified signups.** Organization admins pick from the event's unverified signups, including those with no window chosen, which the manage page doesn't list.
-- **Volunteers deleting a signup.** Withdraw and delete the whole signup from the link. Privacy laws in some places may require a way to have personal data deleted.
+- **Volunteers deleting a signup.** Withdraw and delete the whole signup from the link. Privacy laws in some places may require a way to have personal data deleted. It must cancel the signup's mail that is still due, and scrub the address from its [outbox rows](#sending), which are otherwise kept.
 - **Sending for a signed-in user.** Mail about an event can take replies at an admin's own address, often on another domain. From stays on our domain and their address goes in Reply-To. It must be verified, and they must belong to the event's organization.
 - **Link revocation.** An admin cuts off a volunteer's link and a new one is issued.
 - **Admin email:** password recovery and credential management.
+- **Kinds and templates for mail.** v1 sends one message, so outbox rows have no kind. When a second one exists (admin recovery, calendar invites, templated mail from the manage page), add a lookup table of kinds: a foreign key keeps the data clean without a migration for every new value, as an enum would. Whether a kind points to a template or campaign table depends on those designs.
+- **Privacy takedown requests, from volunteers and admins.** Admin users can be subject to them as much as volunteers, and the email work adds fields that hold people's details. Whatever implements these requests has to scrub them, not just unlink them:
+  - the outbox's `recipient`, `from_name`, `from_address` and `reply_to`, which will name an admin once admin email or sending for a signed-in user exists, and which stay after the signup is deleted;
+  - an attempt's `detail`, which can quote an address back from SES;
+  - an event's `reply_to`, when it's a person's address;
+  - admins' own email addresses, once they have any.
+
+  v1 doesn't handle any of this, but doesn't make it harder: none of those columns is a key or unique.
+- **Senders and Reply-To as people, not addresses.** v1 has one configured From address and a plain address typed into each event's Reply-To. Revisit that: let an event or organization point at user records, especially admins as senders and reply-tos, so a setting names the person who gets the mail, not an address. The address can then change, and be verified, in one place, and a privacy request has one record to act on. It goes with the two items above on sending for a signed-in user and more email configuration, and it needs admins to have email addresses, which they don't today. A queued message would still keep the From and Reply-To it was created with.
 - **Purging sent mail records.** v1 keeps every outbox row. Revisit for long-term performance and cost, and for privacy regulations, as the rows hold volunteers' addresses.
 - **Calendar invites** and updates, and volunteers' responses.
 
