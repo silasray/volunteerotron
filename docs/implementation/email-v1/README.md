@@ -16,7 +16,7 @@ The design is in [Emailed signup links](../../planning.md#emailed-signup-links).
 | 08 | [Email verified column](08-email-verified-column.md) | 02 | Not started |
 | 09 | [Mail queue and mailer functions](09-mailer-functions.md) | 04 | Not started |
 | 10 | [Stack changes and mailer trigger](10-stack-changes.md) | 09 | Not started |
-| 11 | [Google, DNS and SES setup](11-external-setup.md) | | Done (2026-12-21). DMARC's first report still to arrive |
+| 11 | [Google, DNS and SES setup](11-external-setup.md) | | Done (2026-12-21). DMARC's first report has arrived |
 | 12 | [Test stack and release](12-test-stack-and-release.md) | All | Not started |
 
 07 and 08 don't depend on the volunteer flow, so they can be done any time their needs are met.

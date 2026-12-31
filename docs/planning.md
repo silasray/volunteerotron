@@ -502,7 +502,7 @@ Google Workspace (already receiving mail for `silas.nyc`, so the MX records stay
   - **Verify:** the original of a message sent from Workspace to an outside Gmail address shows DKIM `PASS` for `silas.nyc`.
 - [x] Add the SPF record. There was none on 2026-12-21. Include anything else that sends as `silas.nyc`.
   - **Verify:** that same original shows SPF `PASS`.
-- [ ] Add the DMARC record with `p=none`, with an address for reports. There was none on 2026-12-21.
+- [x] Add the DMARC record with `p=none`, with an address for reports. There was none on 2026-12-21.
   - **Verify:** the original shows DMARC `PASS`, and a first report arrives within a few days.
 
 SES, in the stack's region:
