@@ -21,6 +21,8 @@ In [models.py](../../../api/models.py) and one migration:
 - `OutboxAttempt.disposition` is one of `OutboxDisposition`, a `StrEnum`, so code says `OutboxDisposition.SENT` and still gets the string. The database enforces it with a `CHECK` rather than a native enum, which is easier to extend. A second `CHECK` makes `reported_on` and `disposition` both set or both empty.
 - Generated against Postgres, as the [README](../../../README.md#changing-the-schema) says. SQLite drops columns by rebuilding tables, so the downgrade turns foreign keys off around that, as `e7c4a9d1b052` does.
 
+Adjusted afterward by [02a](02a-outbox-channels.md), which adds the outbox's channel and makes `from_address` optional for other channels.
+
 ## Tests
 
 In [test_email_schema.py](../../../tests/api/test_email_schema.py), also run on Postgres:

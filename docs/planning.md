@@ -230,6 +230,7 @@ Later phases, which phase 1 should leave room for:
 - Admin email: password recovery and credential management.
 - Calendar invites and updates to volunteers, and their responses back to the app.
 - Configurable email for events and organizations (see [Later email features](#later-email-features)).
+- Other delivery channels, starting with Discord. v1 builds none, but [leaves room for them](#other-delivery-channels).
 
 ### Users
 
@@ -370,7 +371,7 @@ Through Amazon SES. The API Lambda has no route to the internet, so it queues ma
 
 1. In the same transaction as the signup, the API adds a row to a new outbox table.
 2. The web Lambda then invokes a new mailer Lambda, outside the VPC, without waiting for it. A schedule, every minute, also invokes it to retry anything unsent.
-3. The mailer invokes a new mail queue function, in the private network, to claim pending messages. It renders them, with their links.
+3. The mailer invokes a new mail queue function, in the private network, to claim pending messages, naming the [channels](#other-delivery-channels) it can deliver (only email in v1). It renders them, with their links.
 4. The mailer sends each one through SES and reports the result back.
 
 - Claiming and reporting are commands on the mail queue function, which only the mailer may invoke. The web app can't reach them, and the mailer can't reach the API function or the admin commands.
@@ -378,7 +379,8 @@ Through Amazon SES. The API Lambda has no route to the internet, so it queues ma
 - After 6 attempts, about 23 to 28 minutes after the first, the message is given up on: claiming the 6th clears its next attempt time.
 - An attempt ends as `sent` (the transport took it), `failed` (it may work later, so it's retried), `refused` (the app declined to send it, such as a recipient the test stack doesn't allow; not retried) or `cancelled` (its signup or event went away first). Its detail is the SES message id for `sent`, and the reason otherwise.
 - A message's next attempt time is empty once nothing more will happen to it, whether it was sent, refused, cancelled or given up. Its last attempt says which.
-- An outbox row records the recipient, From name and address, Reply-To and the signup it's about. It never holds the token. It has no kind: v1 sends one message. See [Later email features](#later-email-features).
+- An outbox row records its channel (always `email` in v1), the recipient's address on that channel, From name and address, Reply-To and the signup it's about. It never holds the token. It has no kind: v1 sends one message. See [Later email features](#later-email-features).
+- The From name, From address and Reply-To are the email channel's. Other channels leave them empty. An email message must have a From address.
 - Deleting a signup keeps its outbox rows, as the record of what was sent, and leaves them pointing at nothing. The database refuses the delete while a message is still due, so cancel its mail first. The rows still hold the address, so deleting a person's data, a volunteer's or an admin's, has to scrub it too. See [Later email features](#later-email-features).
 - In Lambda the API only queues mail. Outside Lambda there is no mailer. See [Testing approach](#testing-approach).
 
@@ -395,6 +397,36 @@ Through Amazon SES. The API Lambda has no route to the internet, so it queues ma
 - It isn't verified in v1. A typo sends volunteers' replies, and their links, to the wrong place, so the page shows the address in use.
 - Volunteers see it in their mail, but the public volunteer form data doesn't include it.
 - A queued message keeps the Reply-To it was created with.
+
+### Other delivery channels
+
+Recorded 2027-01-01. Nothing here is built in v1. It says what v1 leaves room for, so that a Discord integration extends what email v1 builds instead of reworking it. Discord's three useful shapes:
+
+| Shape | What it does | What it needs beyond v1 |
+|---|---|---|
+| **A. Channel posts** | Notices to organizers in a Discord channel, through a webhook or a bot | A per-event setting (the webhook URL is a secret), a kind of message for organizers, and a transport |
+| **B. Direct messages to volunteers** | Delivers a volunteer's link privately, as email does | A verified Discord user ID for the volunteer (Discord sign-in), a channel choice on the signup, and a bot |
+| **C. Scheduled events** | A Discord event per window, the closest thing to a calendar invite. Volunteers mark "Interested", and the app reads who did. | Stored Discord event ids, a sync step and a poll, alongside the calendar-invite work |
+
+#### What v1 does for them
+
+- **The outbox has a channel.** `OutboxMessage.channel` holds `email`, the only value v1 writes. `recipient` is an address on that channel: a Discord user ID for a direct message, or a channel ID for a post. The sender fields become optional for other channels, and a `CHECK` keeps them required for email. Added by [02a](implementation/email-v1/02a-outbox-channels.md), since chunk 02 is done.
+- **The channel isn't a `CHECK`ed list.** Code knows the channels, and a message on a channel nothing can deliver is refused and recorded. Adding one needs no migration of the outbox.
+- **Claims name their channels.** The mailer says which channels it has a transport for, and a claim returns only those. A mailer that can't send Discord leaves Discord messages waiting, so a channel can be rolled out, or switched off, without touching email.
+- **Rendering and transports are per channel.** A claim returns a rendered message with its channel, recipient and a body that only that channel's transport reads. The delivery loop never looks inside it. `MAIL_TRANSPORT` is email's setting, and a channel adds its own.
+- **A link is the same on every channel.** The token is a signup's id, link version and HMAC, and doesn't depend on how it's delivered. A direct message can carry the link as an email does.
+- **Nothing a volunteer typed goes into a message on any channel.** On Discord that also stops them injecting mentions.
+- **Email stays a signup's identity.** A signup is unique by event and address, and a volunteer always has one. Discord attaches to a signup as another way to reach it, and doesn't replace the address. Discord-only volunteers would change the signup's key, the flows and the [page states](#page-states-and-transitions). That would be a redesign, not an extension.
+- **The mailer is the place for outbound calls.** It's outside the private network, so it can reach Discord, and the API can't. It already runs every minute, which is when a later step could sync scheduled events and poll for responses.
+- **The mail queue function's commands are a list.** v1 has claim and report. Later commands, such as recording a Discord event's id, are added to it, and each has to be checked in [test_template.py](../tests/unit/test_template.py) to be unreachable from the web function.
+
+#### What stays for later
+
+- **Channel posts (A)** are organizer notices, a second kind of message. They can't carry a volunteer's link, because everyone in the channel could open it. The [kinds table](#later-email-features) is added then, and the renderer is chosen by kind and channel. The webhook URL is stored on the event or organization, kept out of volunteer-facing data, and given to the mailer in the claim, not kept in the outbox. Only URLs of the form `https://discord.com/api/webhooks/...` are accepted.
+- **Direct messages (B)** need a Discord user ID that the volunteer has proven is theirs, which means Discord OAuth with the `identify` scope. The code exchange needs the internet, so it runs in the web function, which isn't in the private network. It then has to hand the ID to the API in a way the API can trust, a new path between the two. The ID, the volunteer's preferred channel and a way to mark the signup verified from Discord are added to the signup. A message to someone with direct messages closed fails, and falls back to email.
+- **Scheduled events (C)** need a table for the Discord event id of each window, a sync step that creates and updates events, and a poll of who is interested. It isn't an outbox message, and it shares the mailer's schedule and network position.
+- **Secrets:** the bot token is the mailer's only. The OAuth client secret is the web function's only.
+- **Configuration** follows the closest-wins rule in [Later email features](#later-email-features): event, then organization, then the default.
 
 ### Setup
 
@@ -582,7 +614,7 @@ The release:
 
 ### Rollout
 
-- A migration adds the link version and verification time to signups, the Reply-To address to events, and the outbox tables.
+- Migrations add the link version and verification time to signups, the Reply-To address to events, and the outbox tables, then give the outbox a channel.
 - Existing signups get a link through a link request.
 
 ### Testing approach
@@ -608,6 +640,8 @@ The claim, send and report loop is one piece of code with a replaceable delivery
 | `file` (default) | Writes each message as an `.eml` file, so its link can be opened |
 | `capture` | Keeps messages in memory for a test to read |
 | `ses` | Sends through SES. Set only by [template.yaml](../template.yaml). |
+
+These are the email channel's transports. Each [channel](#other-delivery-channels) would have its own, chosen by its own setting, and `capture` keeps messages of every channel, each with its channel, for a test to read.
 
 Outside Lambda, with `file` or `capture`, the API runs the loop itself after committing, so local development and most tests need neither AWS nor a second process.
 
@@ -651,6 +685,8 @@ It adds the cost of a second database, so delete it when not in use.
 
 Calendar invites use the same delivery methods, with tests reading the attached `.ics`. Incoming responses can be tested by handing saved sample messages from several mail clients to the receiving function.
 
+A Discord channel would be tested the same way: a fake transport in the tests, and a stubbed HTTP client for the request itself, including a rate-limit reply. The deployed test stack would use a private test server. Nothing reaches a real Discord server from a test.
+
 ### Tests
 
 - Each volunteer flow, and identical link request responses whether or not a signup exists.
@@ -670,6 +706,7 @@ Calendar invites use the same delivery methods, with tests reading the attached 
 
 - **What the email says:** the event's name and the link, telling the volunteer to follow it to review their signup status for times and details. Listing times would need a time zone for each event, and calendar invites will remove that need.
 - **No email for later edits.** Only a new signup and a link request send mail.
+- **Email only, with room for channels.** The outbox gets a channel and nothing else changes for it. No Discord code, settings, secrets or tests are built. See [Other delivery channels](#other-delivery-channels).
 - **[Overwrites from two signup tabs](#overwrites-from-two-signup-tabs) stays deferred.** Links don't fix it, and opening the emailed link while the signup page is still open makes two tabs.
 
 ### Alternatives considered
@@ -686,16 +723,16 @@ Calendar invites use the same delivery methods, with tests reading the attached 
 
 Recorded 2026-12-21. Not designed or scheduled.
 
-- **More email configuration.** v1 has a Reply-To per event. Later: the From name and address per event, and settings for organizations. The closest setting wins: event, then organization, then the default, `volunteers@silas.nyc`.
+- **More email configuration.** v1 has a Reply-To per event. Later: the From name and address per event, and settings for organizations. The closest setting wins: event, then organization, then the default, `volunteers@silas.nyc`. Other channels' settings, such as a Discord webhook, follow the same rule.
 - **Templated email from the manage page.** Replace the email list form at the bottom of the page with a templated email form, using the existing filters to build the recipient list.
 - **Removing unverified signups.** Organization admins pick from the event's unverified signups, including those with no window chosen, which the manage page doesn't list.
 - **Volunteers deleting a signup.** Withdraw and delete the whole signup from the link. Privacy laws in some places may require a way to have personal data deleted. It must cancel the signup's mail that is still due, and scrub the address from its [outbox rows](#sending), which are otherwise kept.
 - **Sending for a signed-in user.** Mail about an event can take replies at an admin's own address, often on another domain. From stays on our domain and their address goes in Reply-To. It must be verified, and they must belong to the event's organization.
 - **Link revocation.** An admin cuts off a volunteer's link and a new one is issued.
 - **Admin email:** password recovery and credential management.
-- **Kinds and templates for mail.** v1 sends one message, so outbox rows have no kind. When a second one exists (admin recovery, calendar invites, templated mail from the manage page), add a lookup table of kinds: a foreign key keeps the data clean without a migration for every new value, as an enum would. Whether a kind points to a template or campaign table depends on those designs.
+- **Kinds and templates for mail.** v1 sends one message, so outbox rows have no kind. When a second one exists (admin recovery, calendar invites, templated mail from the manage page), add a lookup table of kinds: a foreign key keeps the data clean without a migration for every new value, as an enum would. A kind is separate from the [channel](#other-delivery-channels): what a message is, and where it goes. The renderer is chosen by both. Whether a kind points to a template or campaign table depends on those designs.
 - **Privacy takedown requests, from volunteers and admins.** Admin users can be subject to them as much as volunteers, and the email work adds fields that hold people's details. Whatever implements these requests has to scrub them, not just unlink them:
-  - the outbox's `recipient`, `from_name`, `from_address` and `reply_to`, which will name an admin once admin email or sending for a signed-in user exists, and which stay after the signup is deleted;
+  - the outbox's `recipient`, which holds a Discord user ID on that channel, and `from_name`, `from_address` and `reply_to`, which will name an admin once admin email or sending for a signed-in user exists, and which stay after the signup is deleted;
   - an attempt's `detail`, which can quote an address back from SES;
   - an event's `reply_to`, when it's a person's address;
   - admins' own email addresses, once they have any.
@@ -703,7 +740,8 @@ Recorded 2026-12-21. Not designed or scheduled.
   v1 doesn't handle any of this, but doesn't make it harder: none of those columns is a key or unique.
 - **Senders and Reply-To as people, not addresses.** v1 has one configured From address and a plain address typed into each event's Reply-To. Revisit that: let an event or organization point at user records, especially admins as senders and reply-tos, so a setting names the person who gets the mail, not an address. The address can then change, and be verified, in one place, and a privacy request has one record to act on. It goes with the two items above on sending for a signed-in user and more email configuration, and it needs admins to have email addresses, which they don't today. A queued message would still keep the From and Reply-To it was created with.
 - **Purging sent mail records.** v1 keeps every outbox row. Revisit for long-term performance and cost, and for privacy regulations, as the rows hold volunteers' addresses.
-- **Calendar invites** and updates, and volunteers' responses.
+- **Calendar invites** and updates, and volunteers' responses. Discord's scheduled events are [another route to the same thing](#other-delivery-channels).
+- **Discord**, in the three shapes under [Other delivery channels](#other-delivery-channels).
 
 ## Current-state design document
 
